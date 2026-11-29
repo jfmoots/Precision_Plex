@@ -153,6 +153,10 @@ class PrecisionPlexLinTelemetry:
         self._source_last_active: dict[str, float | None] = {
             source: None for source in _SNAPSHOT_SOURCE_KEYS
         }
+        self._source_stale_count = dict.fromkeys(_SNAPSHOT_SOURCE_KEYS, 0)
+        self._source_last_stale: dict[str, str | None] = dict.fromkeys(
+            _SNAPSHOT_SOURCE_KEYS
+        )
         self.bridge_id: str | None = None
         self._legacy_initial_command_identity: tuple[str, int] | None = None
         self._last_uptime_ms: int | None = None
@@ -277,6 +281,12 @@ class PrecisionPlexLinTelemetry:
             # a Home Assistant restart, so establish a baseline without
             # replaying that intent.
             self._legacy_initial_command_identity = (bridge_id, sequence)
+
+        if was_fresh and not bridge_changed and not bridge_restarted:
+            for source, active_key in _SNAPSHOT_SOURCE_KEYS.items():
+                if self._snapshot.get(active_key) is True and payload.get(active_key) is False:
+                    self._source_stale_count[source] += 1
+                    self._source_last_stale[source] = event.time_fired.isoformat()
 
         self._snapshot = payload
         received = time.monotonic()
@@ -575,6 +585,24 @@ class PrecisionPlexLinTelemetry:
             last_active is not None
             and time.monotonic() - last_active <= SOURCE_GRACE_SECONDS
         )
+
+    @property
+    def source_feedback(self) -> dict[str, dict[str, Any]]:
+        """Expose raw freshness, cached feedback, and per-source stale episodes."""
+        snapshot = self.snapshot
+        readings = {}
+        for source, active_key in _SNAPSHOT_SOURCE_KEYS.items():
+            status = "Unavailable"
+            if snapshot.get(active_key) is True:
+                status = "Fresh"
+            elif snapshot and self._snapshot_source_active(source):
+                status = "Last known"
+            readings[source] = {
+                "status": status,
+                "stale_count": self._source_stale_count[source],
+                "last_stale": self._source_last_stale[source],
+            }
+        return readings
 
     @callback
     def _discover(self) -> None:

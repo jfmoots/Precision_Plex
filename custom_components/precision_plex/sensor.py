@@ -454,6 +454,7 @@ class PrecisionPlexTelemetryTransportSensor(PrecisionPlexBaseSensor):
             "lin_telemetry_active": self.coordinator.lin.active,
             "lin_core_telemetry_active": self.coordinator.lin.core_active,
             "lin_output_state_active": self.coordinator.lin.outputs_active,
+            "lin_source_feedback": self.coordinator.lin.source_feedback,
             "bluetooth_connected": self.coordinator.ble_connected,
             "generator_runtime_source": self.coordinator.generator_runtime_source,
             "commands_source": "bluetooth",

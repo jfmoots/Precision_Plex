@@ -1,1 +1,1 @@
-Precision Plex v5.5.16 — Immediate Toggle Feedback
+Precision Plex v5.5.23 — LIN Feedback and Awning Close Confirmation

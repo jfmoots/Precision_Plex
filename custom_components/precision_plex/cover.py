@@ -50,7 +50,6 @@ _LOGGER = logging.getLogger(__name__)
 
 HOLD_INTERVAL_SECONDS = 0.30
 
-AWNING_CURRENT_RUNNING_THRESHOLD_AMPS = 2.0
 AWNING_CURRENT_ZERO_THRESHOLD_AMPS = 1.0
 AWNING_CURRENT_ZERO_CONFIRM_SECONDS = 0.5
 AWNING_SMART_EXTRA_TIMEOUT_SECONDS = 5.0
@@ -271,6 +270,8 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
 
         self._estimated_position = 0.0
         self._position_source = "time"
+        self._awning_close_unconfirmed = False
+        self._awning_retract_confirmed_at: float | None = None
         self._last_quadrature_total: float | None = None
         self._last_quadrature_delta: float | None = None
         self._last_quadrature_sync_error: float | None = None
@@ -352,7 +353,18 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             ):
                 self._quadrature_extended_total = restored_extended_total
 
+        restored_source = last_state.attributes.get("position_source")
+        if self._is_awning():
+            self._awning_close_unconfirmed = (
+                last_state.attributes.get("awning_close_unconfirmed") is True
+                or restored_source == "current_sense_timeout"
+            )
+            if self._awning_close_unconfirmed:
+                self._position_source = "current_sense_timeout"
+
         restored_position = last_state.attributes.get("current_position")
+        if restored_position is None and self._awning_close_unconfirmed:
+            restored_position = last_state.attributes.get("estimated_position")
 
         if restored_position is None:
             # Fallback for older states or unusual recorder data.
@@ -382,8 +394,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
         # before the configured full-travel timer.  Normalize those narrow
         # endpoint bands during restore so a restart cannot turn a physically
         # closed awning into 7%, or a completed Flip into roughly 91%.
-        restored_source = last_state.attributes.get("position_source")
-        if self._is_awning() and restored_source in (None, "time"):
+        if self._is_awning() and not self._awning_close_unconfirmed and restored_source in (None, "time"):
             if self._estimated_position <= AWNING_RESTORE_ENDPOINT_SNAP_PERCENT:
                 self._estimated_position = 0.0
                 self._position_source = "restored_endpoint"
@@ -446,11 +457,13 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
         entity_id = str(event.data.get("entity_id", "")).lower()
         if entity_id.endswith("_awning_retract_end_event"):
             endpoint = 0.0
+            self._awning_retract_confirmed_at = time.monotonic()
         elif entity_id.endswith("_awning_extend_event"):
             endpoint = 100.0
         else:
             return
 
+        self._awning_close_unconfirmed = False
         self._estimated_position = endpoint
         self._position_source = "current_sense"
         self._synthetic_endpoint_hold = endpoint
@@ -492,12 +505,16 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
     @property
     def is_closed(self) -> bool | None:
         """Return closed if estimated fully retracted."""
+        if self._awning_close_unconfirmed:
+            return None
         return self._estimated_position <= 0.5
 
     @property
-    def current_cover_position(self) -> int:
+    def current_cover_position(self) -> int | None:
         """Return estimated cover position."""
         self._update_estimated_position()
+        if self._awning_close_unconfirmed:
+            return None
         return round(self._estimated_position)
 
     @property
@@ -544,6 +561,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
         if self._is_awning():
             attrs.update(
                 {
+                    "awning_close_unconfirmed": self._awning_close_unconfirmed,
                     "awning_smart_available": self._smart_awning_available(),
                     "awning_control_method": (
                         "Smart Current Sense" if self._smart_awning_available() else "Timed"
@@ -723,6 +741,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             self._estimated_position = target_position
             self._last_quadrature_total = current_total
             self._last_quadrature_delta = None
+            self._awning_close_unconfirmed = False
             self._position_source = (
                 "quadrature_calibrated" if current_total is not None else "time"
             )
@@ -852,7 +871,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             self.async_write_ha_state()
 
     async def _async_start_smart_awning_close(self) -> None:
-        """Start smart awning retract and mark closed when factory cutout drops current."""
+        """Start smart awning retract with current-sensed seat confirmation."""
         async with self._command_lock:
             _LOGGER.info(
                 "Precision Plex smart awning close requested; current=%.2fA position=%.1f%%",
@@ -972,6 +991,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             if detected_arm_lock and not stop_event.is_set():
                 self._estimated_position = 100.0
                 self._position_source = "current_sense"
+                self._awning_close_unconfirmed = False
                 self._synthetic_endpoint_hold = 100.0
                 _LOGGER.info("Precision Plex smart awning open complete; position forced to 100%%")
             else:
@@ -1012,7 +1032,6 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
         """
         stream_task: asyncio.Task | None = None
         detected_retract_seat = False
-        saw_running_current = False
         try:
             # In smart mode this is only a safety guardrail.  Normal stopping is
             # driven by current, not by the old timed close estimate.
@@ -1045,13 +1064,17 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             while not stop_event.is_set():
                 elapsed = time.monotonic() - start_time
                 if elapsed >= max_duration:
+                    confirmed_at = self._awning_retract_confirmed_at
+                    if confirmed_at is None or confirmed_at < start_time:
+                        self._awning_close_unconfirmed = True
+                        self._position_source = "current_sense_timeout"
+                        _LOGGER.warning(
+                            "Precision Plex smart awning close timed out without retract seat confirmation"
+                        )
                     break
 
                 current = self._read_awning_current()
                 if current is not None and elapsed >= ignore_seconds:
-                    if current >= AWNING_CURRENT_RUNNING_THRESHOLD_AMPS:
-                        saw_running_current = True
-
                     if current >= threshold:
                         if above_since is None:
                             above_since = time.monotonic()
@@ -1070,11 +1093,6 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
                 except asyncio.TimeoutError:
                     pass
 
-            if not detected_retract_seat:
-                _LOGGER.warning(
-                    "Precision Plex smart awning close reached safety timeout before retract seat current; stopping stream and setting closed as a safety fallback"
-                )
-
             stop_event.set()
 
             result = await stream_task
@@ -1091,9 +1109,10 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
                 except Exception as err:
                     _LOGGER.debug("Precision Plex smart awning close extra release failed safely: %r", err)
 
-            if detected_retract_seat or saw_running_current:
+            if detected_retract_seat:
                 self._estimated_position = 0.0
-                self._position_source = "current_sense" if detected_retract_seat else "current_sense_timeout"
+                self._position_source = "current_sense"
+                self._awning_close_unconfirmed = False
         except Exception as err:
             _LOGGER.warning(
                 "Precision Plex smart awning close ended safely after error: %r",

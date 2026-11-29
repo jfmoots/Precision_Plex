@@ -1629,13 +1629,6 @@ class PrecisionPlexStateCoordinator:
             if self.pending_02bb_words == candidate_words:
                 self.pending_02bb_confirmations += 1
             else:
-                if self.pending_02bb_words is not None and candidate_words == self.state_words:
-                    self.suppressed_02bb_glitch_count += 1
-                    self._reject_packet("02BB", raw, source, "single_sample_state_glitch", sender)
-                    self.pending_02bb_words = None
-                    self.pending_02bb_confirmations = 0
-                    return
-
                 self.pending_02bb_words = candidate_words
                 self.pending_02bb_confirmations = 1
                 _LOGGER.debug(
@@ -1650,6 +1643,10 @@ class PrecisionPlexStateCoordinator:
 
             if self.pending_02bb_confirmations < 2:
                 return
+        elif self.pending_02bb_words is not None:
+            self.suppressed_02bb_glitch_count += 1
+            rejected = b"".join(word.to_bytes(2, "big") for word in self.pending_02bb_words)
+            self._reject_packet("02BB", rejected, source, "single_sample_state_glitch", sender)
 
         self.pending_02bb_words = None
         self.pending_02bb_confirmations = 0

@@ -5,12 +5,11 @@ systems.
 
 ## Current release
 
-**v5.5.21 - Signed Slide Encoder Position**
+**v5.5.23 - LIN Feedback and Awning Close Confirmation**
 
-- Calibrates slide position through zero crossings using both signed motor encoders.
-- Uses reported transport outcomes and encoder movement to protect learned slide endpoints.
-- Refreshes entities when the LIN heartbeat recovers after an outage.
-- Adds an ESPHome LIN bridge ID setting for installations with multiple coaches or bridges.
+- Adds source freshness and stale-episode diagnostics to the LIN transport sensor.
+- Corrects diagnostics for rejected one-sample Bluetooth state changes.
+- Reports an unknown position after a smart awning close times out without seat confirmation.
 
 ## Supported systems
 
@@ -70,6 +69,12 @@ before sending.
 Rotating PIDBA, PID32, PIDEC, and PID37 broadcasts retain their last valid state
 for 30 seconds while the bridge heartbeat remains healthy. If the event
 heartbeat stops, LIN telemetry becomes unavailable after four seconds.
+
+The LIN transport sensor's `lin_source_feedback` attribute lists the core,
+output and motion, power, and both HVAC sources. Each source reports
+`Fresh`, `Last known`, or `Unavailable`, plus a count and timestamp for
+fresh-to-stale transitions while the bridge is still sending snapshots. The
+counts reset when the integration restarts.
 
 PID1F and PID5E are the fast command-intent channels. Firmware v0.6.3 folds
 their request and accepted/active forms into one edge-driven event stream,
