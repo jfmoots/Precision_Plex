@@ -1,5 +1,11 @@
 # Changelog
 
+## v5.5.23 - LIN Feedback and Awning Close Confirmation
+
+- Reports per-source LIN freshness, last-known feedback, and counts and timestamps of stale episodes while snapshots continue arriving.
+- Counts and logs a suppressed one-sample Bluetooth state glitch when the stable frame returns, and treats the returning frame as valid.
+- Leaves the smart patio awning position unknown when a retract times out without seat confirmation. Home Assistant restores this status after restart.
+
 ## v5.5.22 - Separate LIN Health Diagnostics
 
 - Separate bridge and bus problems from stale generator feedback and unavailable output or motion commands.

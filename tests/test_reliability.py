@@ -2,6 +2,7 @@
 
 import asyncio
 import unittest
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -13,6 +14,7 @@ from custom_components.precision_plex.motion import MotionEnd, MotionResult
 
 def snapshot(bridge_id, *, uptime=20_000, reason="periodic_full", **values):
     return SimpleNamespace(
+        time_fired=datetime.fromtimestamp(uptime / 1_000, tz=timezone.utc),
         data={
             "bridge_id": bridge_id,
             "payload": {
@@ -89,6 +91,65 @@ class TestLinRecovery(unittest.TestCase):
         lin._handle_snapshot(snapshot("coach-a", coach_voltage=13.2))
         self.listener.assert_not_called()
         self.assertFalse(lin.snapshot_fresh)
+
+
+    def test_source_feedback_counts_each_stale_episode_once(self):
+        lin = lin_transport.PrecisionPlexLinTelemetry(self.hass, self.listener)
+        lin._handle_snapshot(snapshot(
+            "coach-a", outputs_active=True, power_active=True, awning_light=False
+        ))
+        self.assertEqual(lin.source_feedback["outputs"]["status"], "Fresh")
+        self.assertEqual(lin.source_feedback["hvac_zone_1"]["status"], "Unavailable")
+
+        stale = snapshot("coach-a", reason="heartbeat", uptime=22_000, outputs_active=False)
+        self.now += 2
+        lin._handle_snapshot(stale)
+        expected = {
+            "status": "Last known",
+            "stale_count": 1,
+            "last_stale": stale.time_fired.isoformat(),
+        }
+        self.assertEqual(lin.source_feedback["outputs"], expected)
+        self.assertIs(lin.value("awning_light"), False)
+        self.assertEqual(lin.source_feedback["power"]["status"], "Fresh")
+        self.assertEqual(lin.source_feedback["power"]["stale_count"], 0)
+
+        self.now += 2
+        lin._handle_snapshot(snapshot("coach-a", reason="heartbeat", uptime=24_000))
+        self.assertEqual(lin.source_feedback["outputs"], expected)
+
+        self.now += 2
+        lin._handle_snapshot(snapshot("coach-a", reason="heartbeat", uptime=26_000, outputs_active=True))
+        self.assertEqual(lin.source_feedback["outputs"]["status"], "Fresh")
+        self.now += 2
+        lin._handle_snapshot(snapshot("coach-a", reason="heartbeat", uptime=28_000, outputs_active=False))
+        self.assertEqual(lin.source_feedback["outputs"]["stale_count"], 2)
+
+    def test_source_feedback_distinguishes_grace_expiry_and_bridge_restart(self):
+        lin = lin_transport.PrecisionPlexLinTelemetry(self.hass, self.listener)
+        lin._handle_snapshot(snapshot("coach-a", outputs_active=True, awning_light=False))
+
+        for elapsed in range(2, 33, 2):
+            self.now = 100 + elapsed
+            lin._handle_snapshot(snapshot(
+                "coach-a", reason="heartbeat", uptime=20_000 + elapsed * 1_000,
+                outputs_active=False,
+            ))
+        self.assertTrue(lin.snapshot_fresh)
+        self.assertEqual(lin.source_feedback["outputs"]["status"], "Unavailable")
+        self.assertEqual(lin.source_feedback["outputs"]["stale_count"], 1)
+        self.assertIsNone(lin.value("awning_light"))
+
+        lin._handle_snapshot(snapshot("coach-a", uptime=54_000, outputs_active=True))
+        self.now += 2
+        lin._handle_snapshot(snapshot("coach-a", reason="startup", uptime=1_000, outputs_active=False))
+        self.assertEqual(lin.source_feedback["outputs"]["status"], "Unavailable")
+        self.assertEqual(lin.source_feedback["outputs"]["stale_count"], 1)
+        self.now += 2
+        lin._handle_snapshot(snapshot("coach-a", uptime=3_000, outputs_active=True))
+        self.now += lin_transport.SNAPSHOT_MAX_AGE_SECONDS + 0.1
+        self.assertEqual(lin.source_feedback["outputs"]["status"], "Unavailable")
+        self.assertEqual(lin.source_feedback["outputs"]["stale_count"], 1)
 
 
 class TestLinCommandPathAlert(unittest.IsolatedAsyncioTestCase):
