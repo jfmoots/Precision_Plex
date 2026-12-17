@@ -59,7 +59,8 @@ class TestAwningCloseFeedback(IsolatedAsyncioTestCase):
             _awning_close_unconfirmed=False,
             _awning_retract_confirmed_at=None,
             _plex_description=SimpleNamespace(
-                key="awning", in_hold_payload=b"hold", in_release_payload=b"release"
+                key="awning", in_hold_payload=b"hold", in_state_key="awning_in",
+                in_release_payload=b"release"
             ),
             coordinator=SimpleNamespace(
                 async_write_hold_stream=AsyncMock(side_effect=self.finish_on_stop)

@@ -314,6 +314,7 @@ class TestMotionCompletion(unittest.IsolatedAsyncioTestCase):
             _write_lock=asyncio.Lock(),
             _lin_motion_lock=asyncio.Lock(),
             _client=None,
+            _command_client=None,
             _begin_command_stream=Mock(),
             _end_command_stream=Mock(),
             _async_disconnect=AsyncMock(),
@@ -327,7 +328,7 @@ class TestMotionCompletion(unittest.IsolatedAsyncioTestCase):
         entity = object.__new__(cover.PrecisionPlexTimedCover)
         entity.__dict__.update(
             coordinator=plex,
-            _plex_description=SimpleNamespace(key="sofa_slide"),
+            _plex_description=SimpleNamespace(key="sofa_slide", out_state_key="sofa_slide_out"),
             _lin_motion_key=lambda: "sofa_slide",
             _read_quadrature_travel_total=Mock(side_effect=counts),
             _async_verify_quadrature_motion=AsyncMock(),
@@ -346,6 +347,7 @@ class TestMotionCompletion(unittest.IsolatedAsyncioTestCase):
 
     async def test_failed_ble_fallback_preserves_endpoint(self):
         plex = self.make_coordinator()
+        plex.lin.has_command_feedback = Mock(return_value=False)
         plex._connect_and_subscribe = AsyncMock(side_effect=coordinator.BleakError("offline"))
         entity = self.make_cover(plex, [4200])
         with patch.object(coordinator.asyncio, "sleep", new_callable=AsyncMock):

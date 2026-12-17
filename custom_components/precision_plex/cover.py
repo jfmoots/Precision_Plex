@@ -828,13 +828,13 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             # BlueZ/Bleak connection cannot make the entity unavailable from
             # an exception in the websocket service call.
             # The active LIN-capable stream releases through its own transport.
-            release_payloads = (
-                self._plex_description.out_release_payload,
-                self._plex_description.in_release_payload,
+            releases = (
+                (self._plex_description.out_release_payload, self._plex_description.out_state_key),
+                (self._plex_description.in_release_payload, self._plex_description.in_state_key),
             ) if self._lin_motion_key() is None or no_ha_stream else ()
-            for payload in release_payloads:
+            for payload, feedback_key in releases:
                 try:
-                    await self.coordinator.async_write_command(payload)
+                    await self.coordinator.async_write_command(payload, feedback_key=feedback_key)
                 except Exception as err:
                     _LOGGER.warning(
                         "Precision Plex %s stop release failed safely: %r",
@@ -911,6 +911,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
                     interval_seconds=HOLD_INTERVAL_SECONDS,
                     max_duration_seconds=max_duration,
                     lin_direction="out",
+                    feedback_key=self._plex_description.out_state_key,
                 )
             )
 
@@ -967,7 +968,10 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             # controller is not left latched before the fabric-tighten retract.
             if result.transport == "bluetooth":
                 try:
-                    await self.coordinator.async_write_command(self._plex_description.out_release_payload)
+                    await self.coordinator.async_write_command(
+                        self._plex_description.out_release_payload,
+                        feedback_key=self._plex_description.out_state_key,
+                    )
                 except Exception as err:
                     _LOGGER.debug("Precision Plex smart awning open extra extend release failed safely: %r", err)
 
@@ -983,6 +987,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
                     interval_seconds=HOLD_INTERVAL_SECONDS,
                     max_duration_seconds=flip_seconds,
                     lin_direction="in",
+                    feedback_key=self._plex_description.in_state_key,
                 )
                 if flip.end is not MotionEnd.DURATION_COMPLETE:
                     return
@@ -1044,6 +1049,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
                     interval_seconds=HOLD_INTERVAL_SECONDS,
                     max_duration_seconds=max_duration,
                     lin_direction="in",
+                    feedback_key=self._plex_description.in_state_key,
                 )
             )
 
@@ -1105,7 +1111,10 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             # release was missed or the controller stayed latched.
             if result.transport == "bluetooth":
                 try:
-                    await self.coordinator.async_write_command(self._plex_description.in_release_payload)
+                    await self.coordinator.async_write_command(
+                        self._plex_description.in_release_payload,
+                        feedback_key=self._plex_description.in_state_key,
+                    )
                 except Exception as err:
                     _LOGGER.debug("Precision Plex smart awning close extra release failed safely: %r", err)
 
@@ -1293,6 +1302,10 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
                 max_duration_seconds=max_duration_seconds,
                 lin_direction=direction if lin_motion_key else None,
                 lin_motion_key=lin_motion_key or "awning",
+                feedback_key=(
+                    self._plex_description.out_state_key if direction == "out"
+                    else self._plex_description.in_state_key
+                ),
             )
             completed = result.end is MotionEnd.DURATION_COMPLETE and not stop_event.is_set()
         except Exception as err:

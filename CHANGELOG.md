@@ -1,5 +1,12 @@
 # Changelog
 
+## v5.5.24 - Short-lived Bluetooth commands
+
+- Uses a command-only BLE connection when fresh LIN feedback can confirm the result. Reuses an existing BLE session and retains subscribed Bluetooth fallback when LIN feedback is unavailable.
+- Sends each command sequence on one connection and serializes access through disconnect. An uncertain toggle write is never automatically repeated.
+- Keeps a movement session through release and suppresses further hold writes if Stop is requested during reconnection. LIN motion handling and release payloads are unchanged.
+- Corrects the awning-light press and release labels while preserving the existing wire sequence and timing.
+
 ## v5.5.23 - LIN Feedback and Awning Close Confirmation
 
 - Reports per-source LIN freshness, last-known feedback, and counts and timestamps of stale episodes while snapshots continue arriving.

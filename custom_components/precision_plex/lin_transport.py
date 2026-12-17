@@ -812,18 +812,37 @@ class PrecisionPlexLinTelemetry:
             "argument": self._snapshot.get("command_argument"),
         }
 
+    @staticmethod
+    def _value_source(key: str) -> str:
+        """Return the snapshot source for a telemetry field."""
+        if key in _OUTPUT_KEYS:
+            return "outputs"
+        if key in _POWER_KEYS:
+            return "power"
+        if key in _HVAC_ZONE_1_KEYS:
+            return "hvac_zone_1"
+        if key in _HVAC_ZONE_2_KEYS:
+            return "hvac_zone_2"
+        return "core"
+
+    def has_command_feedback(self, key: str) -> bool:
+        """Require live LIN feedback, excluding cached display values."""
+        if key in _OUTPUT_KEYS:
+            return self.fresh_output_value(key) is not None
+        active_key = _SNAPSHOT_SOURCE_KEYS[self._value_source(key)]
+        return (
+            self.snapshot_fresh
+            and self._snapshot.get(active_key) is True
+            and self._snapshot.get(key) is not None
+        )
+
     def value(self, key: str) -> Any | None:
         """Return a typed LIN value only while coach telemetry is fresh."""
-        if key in _OUTPUT_KEYS:
-            source_active = self.outputs_active
-        elif key in _POWER_KEYS:
-            source_active = self.power_active
-        elif key in _HVAC_ZONE_1_KEYS:
-            source_active = self.hvac_active(1)
-        elif key in _HVAC_ZONE_2_KEYS:
-            source_active = self.hvac_active(2)
+        source = self._value_source(key)
+        if source.startswith("hvac_zone_"):
+            source_active = self.hvac_active(int(source[-1]))
         else:
-            source_active = self.core_active
+            source_active = getattr(self, f"{source}_active")
         if not source_active:
             return None
         if self.snapshot_fresh and key in self._snapshot:
