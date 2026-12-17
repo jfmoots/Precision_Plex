@@ -251,7 +251,7 @@ class PrecisionPlexGeneratorButton(ButtonEntity):
                     _LOGGER.warning("%s", self.cfg["blocked_message"])
                     return
                 await self.coordinator.async_write_command_sequence(
-                    self.cfg["sequence"], delay_seconds=0.25
+                    self.cfg["sequence"], delay_seconds=0.25, feedback_key="generator_status"
                 )
             except (Exception, asyncio.CancelledError):
                 self.coordinator.clear_generator_command_pending()

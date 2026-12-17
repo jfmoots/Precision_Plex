@@ -6,7 +6,7 @@ import asyncio
 import logging
 from datetime import datetime
 from collections.abc import Awaitable, Callable
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 
 from bleak import BleakError
 from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
@@ -165,6 +165,7 @@ class PrecisionPlexStateCoordinator:
         self.last_hold_stream_error: str | None = None
 
         self._client: BleakClientWithServiceCache | None = None
+        self._command_client: BleakClientWithServiceCache | None = None
         self._task: asyncio.Task | None = None
         self._listeners: list[Callable[[], None]] = []
         self._stopped = False
@@ -270,7 +271,10 @@ class PrecisionPlexStateCoordinator:
             with suppress(asyncio.CancelledError):
                 await task
 
-        await self._async_disconnect()
+        async with self._write_lock:
+            with suppress(*BLE_EXCEPTIONS):
+                await self._finish_ble_command()
+            await self._async_disconnect()
 
         self.available = False
         self.coach_voltage = None
@@ -978,6 +982,7 @@ class PrecisionPlexStateCoordinator:
                         async with self._write_lock:
                             # A hold stream can acquire ownership while the monitor waits.
                             if not self.command_stream_active:
+                                await self._finish_ble_command()
                                 if self._refresh_lin_command_health():
                                     if self._client is not None:
                                         await self._async_disconnect()
@@ -1013,6 +1018,9 @@ class PrecisionPlexStateCoordinator:
         self.ble_disconnect_count += 1
         self.last_ble_disconnect_time = dt_util.utcnow()
 
+        if client is self._command_client:
+            return
+
         if self.command_stream_active:
             # A command stream may reconnect and continue writing immediately.
             # Do not bounce cover entities unavailable mid-motion; let the
@@ -1037,6 +1045,23 @@ class PrecisionPlexStateCoordinator:
             self._notify_listeners()
             return
 
+        self._client = await self._connect_ble()
+
+        if self._stopped:
+            await self._async_disconnect()
+            raise BleakError("Precision Plex coordinator stopped during connect")
+
+        await asyncio.sleep(0.25)
+
+        # The monitor needs these notifications for BLE telemetry fallback.
+        await self._async_start_state_notify(self._client)
+        await self._async_start_battery_notify(self._client)
+
+        self.available = True
+        self._notify_listeners()
+
+    async def _connect_ble(self) -> BleakClientWithServiceCache:
+        """Open the existing bonded connection and resolve its GATT services."""
         ble_device = bluetooth.async_ble_device_from_address(
             self.hass,
             self.address,
@@ -1045,16 +1070,9 @@ class PrecisionPlexStateCoordinator:
         if ble_device is None:
             raise BleakError(f"Precision Plex device {self.address} is not reachable")
 
-        _LOGGER.info("Precision Plex monitor connecting to %s", self.address)
-
-        # Use one Bleak/BlueZ attempt per coordinator loop iteration.
-        # The controller can disconnect during service discovery; allowing
-        # bleak-retry-connector to perform multiple long attempts in one call
-        # delays entity availability after startup. The outer loop retries
-        # quickly instead.
         self.ble_reconnect_count += 1
         self.last_ble_connect_time = dt_util.utcnow()
-        self._client = await establish_connection(
+        return await establish_connection(
             BleakClientWithServiceCache,
             ble_device,
             self.address,
@@ -1063,34 +1081,61 @@ class PrecisionPlexStateCoordinator:
             timeout=CONNECT_TIMEOUT,
         )
 
-        if self._stopped:
-            await self._async_disconnect()
-            raise BleakError("Precision Plex coordinator stopped during connect")
+    async def _finish_ble_command(self) -> None:
+        """Wait for BlueZ to release a command-only client before reusing BLE."""
+        client = self._command_client
+        if client is None:
+            return
+        if client.is_connected:
+            disconnect = asyncio.create_task(
+                asyncio.wait_for(client.disconnect(), timeout=GATT_TIMEOUT)
+            )
+            try:
+                await asyncio.shield(disconnect)
+            except asyncio.CancelledError:
+                with suppress(*BLE_EXCEPTIONS):
+                    await disconnect
+                raise
+        if client.is_connected:
+            raise BleakError("Precision Plex command session did not disconnect")
+        self._command_client = None
 
-        await asyncio.sleep(0.25)
-
-        # Precision Plex continuously publishes state through 02BB and 02AA notifications.
-        # On fresh HAOS/BlueZ installs, the old startup prime/read sequence could trigger
-        # GATT "Unlikely Error" or timeout failures before notifications were subscribed.
-        # Subscribe first and let the live notification stream populate coordinator state.
-        await self._async_start_state_notify(self._client)
-        await self._async_start_battery_notify(self._client)
-
-        self.available = True
-        self._notify_listeners()
+    @asynccontextmanager
+    async def _ble_command_session(self, feedback_key: str | None):
+        """Serialize a complete write or hold with the appropriate BLE lifetime."""
+        async with self._write_lock:
+            if self._stopped:
+                raise BleakError("Precision Plex coordinator is stopped")
+            await self._finish_ble_command()
+            command_only = (
+                (self._client is None or not self._client.is_connected)
+                and (
+                    self.lin.has_command_feedback(feedback_key)
+                    if feedback_key is not None
+                    else self._refresh_lin_command_health(notify=False)
+                )
+            )
+            try:
+                yield command_only
+            finally:
+                if command_only:
+                    try:
+                        await self._finish_ble_command()
+                    except BLE_EXCEPTIONS as err:
+                        # An acknowledged toggle must never be reported as unsent
+                        # because cleanup failed. Keep the client for the next cleanup.
+                        _LOGGER.warning("Precision Plex command disconnect failed: %r", err)
 
     async def async_write_command(
         self,
         payload: bytes,
         *,
         local_toggle_key: str | None = None,
+        feedback_key: str | None = None,
     ) -> None:
         """Write a known-good Precision Plex command payload."""
-        if self._stopped:
-            raise BleakError("Precision Plex coordinator is stopped")
-
-        async with self._write_lock:
-            client, control_char = await self._async_get_control_char()
+        async with self._ble_command_session(feedback_key or local_toggle_key) as command_only:
+            client, control_char = await self._async_get_control_char(command_only=command_only)
             if local_toggle_key is not None:
                 self._arm_local_toggle_intent(local_toggle_key)
             await asyncio.wait_for(
@@ -1104,18 +1149,16 @@ class PrecisionPlexStateCoordinator:
         delay_seconds: float = 0.25,
         *,
         local_toggle_key: str | None = None,
+        toggle_index: int | None = None,
+        feedback_key: str | None = None,
     ) -> None:
         """Write a sequence of known-good Precision Plex command payloads."""
-        if self._stopped:
-            raise BleakError("Precision Plex coordinator is stopped")
-
-        async with self._write_lock:
-            client, control_char = await self._async_get_control_char()
+        async with self._ble_command_session(feedback_key or local_toggle_key) as command_only:
+            client, control_char = await self._async_get_control_char(command_only=command_only)
 
             for index, payload in enumerate(payloads):
-                if (
-                    local_toggle_key is not None
-                    and index == len(payloads) - 1
+                if local_toggle_key is not None and index == (
+                    len(payloads) - 1 if toggle_index is None else toggle_index
                 ):
                     self._arm_local_toggle_intent(local_toggle_key)
                 await asyncio.wait_for(
@@ -1136,8 +1179,8 @@ class PrecisionPlexStateCoordinator:
         if self._stopped:
             raise BleakError("Precision Plex coordinator is stopped")
 
-        async with self._write_lock:
-            client, control_char = await self._async_get_control_char()
+        async with self._ble_command_session(None) as command_only:
+            client, control_char = await self._async_get_control_char(command_only=command_only)
 
             end_time = asyncio.get_running_loop().time() + duration_seconds
             try:
@@ -1163,6 +1206,7 @@ class PrecisionPlexStateCoordinator:
         *,
         lin_direction: str | None = None,
         lin_motion_key: str = "awning",
+        feedback_key: str | None = None,
     ) -> MotionResult:
         """Select a transport and report how the hold ended."""
         if self._stopped:
@@ -1182,7 +1226,12 @@ class PrecisionPlexStateCoordinator:
                 if stop_event.is_set():
                     return MotionResult(MotionEnd.CANCELED)
                 return await self.async_write_hold_stream(
-                    release_payload, hold_payload, stop_event, interval_seconds, max_duration_seconds
+                    release_payload,
+                    hold_payload,
+                    stop_event,
+                    interval_seconds,
+                    max_duration_seconds,
+                    feedback_key=feedback_key,
                 )
 
         self._begin_command_stream("hold_stream")
@@ -1193,6 +1242,7 @@ class PrecisionPlexStateCoordinator:
                 stop_event=stop_event,
                 interval_seconds=interval_seconds,
                 max_duration_seconds=max_duration_seconds,
+                feedback_key=feedback_key,
             )
         finally:
             self._end_command_stream("hold_stream")
@@ -1204,65 +1254,53 @@ class PrecisionPlexStateCoordinator:
         stop_event: asyncio.Event,
         interval_seconds: float = 0.30,
         max_duration_seconds: float = 30.0,
+        feedback_key: str | None = None,
     ) -> MotionResult:
         """Send a hold stream while BLE ownership has already been marked."""
-        async with self._write_lock:
+        async with self._ble_command_session(feedback_key) as command_only:
             if stop_event.is_set():
                 return MotionResult(MotionEnd.CANCELED)
-            client = self._client
-            control_char = None
 
-            async def _get_control_char():
-                nonlocal client, control_char
+            hold_attempted = False
 
-                if self._stopped:
-                    raise BleakError("Precision Plex coordinator is stopped")
-
-                if client is None or not client.is_connected:
-                    await self._connect_and_subscribe()
-                    client = self._client
-                    control_char = None
-
-                if client is None or not client.is_connected:
-                    raise BleakError("Precision Plex is not connected")
-
-                if control_char is None:
-                    control_char = client.services.get_characteristic(CONTROL_CHARACTERISTIC_UUID)
-
-                if control_char is None:
-                    raise BleakError(f"Control characteristic {CONTROL_CHARACTERISTIC_UUID} not found")
-
-                return client, control_char
-
-            async def _write(payload: bytes) -> None:
-                nonlocal client, control_char
-                last_error: Exception | None = None
+            async def _write(payload: bytes, *, until: float | None = None) -> bool:
+                nonlocal hold_attempted
                 for attempt in range(2):
+                    if until is not None and (
+                        stop_event.is_set() or asyncio.get_running_loop().time() >= until
+                    ):
+                        return False
                     try:
-                        active_client, active_char = await _get_control_char()
+                        client, control_char = await self._async_get_control_char(
+                            command_only=command_only
+                        )
+                        if until is not None and (
+                            stop_event.is_set() or asyncio.get_running_loop().time() >= until
+                        ):
+                            return False
+                        if until is not None:
+                            hold_attempted = True
                         await asyncio.wait_for(
-                            active_client.write_gatt_char(active_char, payload, response=True),
+                            client.write_gatt_char(control_char, payload, response=True),
                             timeout=GATT_TIMEOUT,
                         )
-                        return
+                        return True
                     except BLE_EXCEPTIONS as err:
-                        last_error = err
                         self.last_hold_stream_error = repr(err)
                         self.hold_stream_recoveries += 1
                         _LOGGER.debug(
-                            "Precision Plex hold stream write failed on attempt %s; reconnecting before retry: %r",
+                            "Precision Plex motion write failed on attempt %s: %r",
                             attempt + 1,
                             err,
                         )
-                        await self._async_disconnect()
-                        client = None
-                        control_char = None
-                        if attempt == 0 and not self._stopped:
-                            await asyncio.sleep(0.20)
-                            continue
-                        raise
-                if last_error is not None:
-                    raise last_error
+                        if command_only:
+                            await self._finish_ble_command()
+                        else:
+                            await self._async_disconnect()
+                        if attempt or self._stopped:
+                            raise
+                        await asyncio.sleep(0.20)
+                return False
 
             async def _best_effort_release() -> bool:
                 try:
@@ -1274,15 +1312,14 @@ class PrecisionPlexStateCoordinator:
                     _LOGGER.warning("Precision Plex hold stream release failed: %r", err)
                 return False
 
-            hold_sent = False
             try:
                 await _write(release_payload)
 
                 end_time = asyncio.get_running_loop().time() + max_duration_seconds
 
                 while not stop_event.is_set() and asyncio.get_running_loop().time() < end_time:
-                    await _write(hold_payload)
-                    hold_sent = True
+                    if not await _write(hold_payload, until=end_time):
+                        break
 
                     try:
                         await asyncio.wait_for(stop_event.wait(), timeout=interval_seconds)
@@ -1299,18 +1336,27 @@ class PrecisionPlexStateCoordinator:
             if not released:
                 self.hold_stream_interruption_count += 1
                 raise HomeAssistantError("Precision Plex Bluetooth release write failed")
-            if not hold_sent:
+            if not hold_attempted:
                 return MotionResult(MotionEnd.CANCELED, "bluetooth")
             end = MotionEnd.STOPPED if stop_event.is_set() else MotionEnd.DURATION_COMPLETE
             return MotionResult(end, "bluetooth")
 
-    async def _async_get_control_char(self):
-        """Return connected client and control characteristic."""
-        client = self._client
-        if client is None or not client.is_connected:
-            await self._connect_and_subscribe()
+    async def _async_get_control_char(self, *, command_only: bool = False):
+        """Return the control characteristic for this command session."""
+        if self._stopped:
+            raise BleakError("Precision Plex coordinator is stopped")
+        if command_only:
+            client = self._command_client
+            if client is None or not client.is_connected:
+                client = self._command_client = await self._connect_ble()
+        else:
             client = self._client
+            if client is None or not client.is_connected:
+                await self._connect_and_subscribe()
+                client = self._client
 
+        if self._stopped:
+            raise BleakError("Precision Plex coordinator is stopped")
         if client is None or not client.is_connected:
             raise BleakError("Precision Plex is not connected")
 

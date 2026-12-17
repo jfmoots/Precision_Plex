@@ -93,15 +93,14 @@ COMMAND_PAYLOADS = {
 }
 
 
-# The Precision app writes these as a momentary button action:
-#   release/neutral frame, then press frame.
-# The press frame toggles the awning light rather than setting an absolute state.
-AWNING_LIGHT_RELEASE = AWNING_LIGHT_OFF
-AWNING_LIGHT_PRESS = AWNING_LIGHT_ON
+# The first frame toggles the light. The second returns the command to idle.
+# Keep the legacy ON/OFF names above for callers that import them.
+AWNING_LIGHT_PRESS = AWNING_LIGHT_OFF
+AWNING_LIGHT_RELEASE = AWNING_LIGHT_ON
 
 AWNING_LIGHT_TAP_SEQUENCE = [
-    AWNING_LIGHT_RELEASE,
     AWNING_LIGHT_PRESS,
+    AWNING_LIGHT_RELEASE,
 ]
 
 WATER_PUMP_TAP = bytes.fromhex(

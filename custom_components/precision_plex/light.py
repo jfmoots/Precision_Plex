@@ -142,5 +142,6 @@ class PrecisionPlexAwningLight(LightEntity):
                 AWNING_LIGHT_TAP_SEQUENCE,
                 delay_seconds=TAP_DELAY_SECONDS,
                 local_toggle_key="awning_light",
+                toggle_index=0,
             ),
         )
