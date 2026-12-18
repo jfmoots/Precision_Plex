@@ -5,6 +5,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+from homeassistant.exceptions import HomeAssistantError
+
 from custom_components.precision_plex import coordinator
 from custom_components.precision_plex.const import AWNING_LIGHT_TAP_SEQUENCE
 from custom_components.precision_plex.motion import MotionEnd
@@ -58,6 +60,31 @@ class TestBleCommandSessions(unittest.IsolatedAsyncioTestCase):
         self.plex._async_start_state_notify.assert_not_awaited()
         self.plex._async_start_battery_notify.assert_not_awaited()
         self.assertIsNone(self.plex._command_client)
+
+    async def test_hvac_prepares_payload_after_connect_and_disconnects(self):
+        def make_payload():
+            self.plex._connect_ble.assert_awaited_once()
+            return b"hvac"
+
+        await self.plex.async_write_command(
+            make_payload,
+            feedback_key="hvac_zone_1_setpoint",
+            require_short_lived=True,
+        )
+        self.client.write_gatt_char.assert_awaited_once_with("control", b"hvac", response=True)
+        self.client.disconnect.assert_awaited_once()
+        self.plex._async_start_state_notify.assert_not_awaited()
+
+    async def test_hvac_never_uses_subscribed_fallback_without_lin(self):
+        self.plex.lin.has_command_feedback.return_value = False
+        with self.assertRaises(HomeAssistantError):
+            await self.plex.async_write_command(
+                b"hvac",
+                feedback_key="hvac_zone_1_setpoint",
+                require_short_lived=True,
+            )
+        self.plex._connect_ble.assert_not_awaited()
+        self.client.write_gatt_char.assert_not_awaited()
 
     async def test_stale_feedback_uses_subscribed_fallback(self):
         self.plex.lin.has_command_feedback.return_value = False

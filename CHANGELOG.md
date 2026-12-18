@@ -1,5 +1,12 @@
 # Changelog
 
+## v5.5.25 - Georgetown HVAC controls
+
+- Adds front and rear climate entities for the verified Georgetown GT5 34M5 profile.
+- Sends setpoint, mode, and fan changes over short-lived Bluetooth sessions and confirms the result using LIN PID 0x37. Touchscreen changes also update the climate entities.
+- Offers Off, Low, and High for the fan in Off mode, and Auto, Low, and High in Cool mode. Heat-source presets follow each zone's supported modes.
+- Battery-only mode transitions remain unverified.
+
 ## v5.5.24 - Short-lived Bluetooth commands
 
 - Uses a command-only BLE connection when fresh LIN feedback can confirm the result. Reuses an existing BLE session and retains subscribed Bluetooth fallback when LIN feedback is unavailable.
