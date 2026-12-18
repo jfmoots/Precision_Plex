@@ -102,7 +102,9 @@ class PrecisionPlexClimate(ClimateEntity):
         if state is None:
             return None
         if state.mode == self._off:
-            return HVACAction.OFF
+            return HVACAction.FAN if state.operating_state in (
+                "fan_low_running", "fan_high_running",
+            ) else HVACAction.OFF
         if state.operating_state in ("cooling_active_low", "cooling_active_high"):
             return HVACAction.COOLING
         if state.request_phase == "furnace_heat_active" or state.operating_state in (
@@ -115,12 +117,15 @@ class PrecisionPlexClimate(ClimateEntity):
 
     @property
     def fan_modes(self) -> list[str] | None:
-        return list(FAN_MODES.values()) if self.hvac_mode == HVACMode.COOL else None
+        state = self._control.state(self._zone)
+        return [FAN_MODES[code] for code in state.fan_cycle] if state and state.fan_cycle else None
 
     @property
     def fan_mode(self) -> str | None:
         state = self._control.state(self._zone)
-        return FAN_MODES.get(state.selected_fan) if state and state.cooling_selected else None
+        if state is not None and state.selected_fan in state.fan_cycle:
+            return FAN_MODES[state.selected_fan]
+        return None
 
     @property
     def preset_modes(self) -> list[str] | None:

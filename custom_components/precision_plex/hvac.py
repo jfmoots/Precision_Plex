@@ -22,8 +22,10 @@ if TYPE_CHECKING:
 MIN_SETPOINT = 45
 MAX_SETPOINT = 100
 CONFIRM_TIMEOUT = 6
-FAN_CYCLE = (4, 1, 3)
-FAN_MODES = {1: "low", 3: "high", 4: "auto"}
+# Georgetown's Android profile uses its two-speed AC fan capability in
+# Off and Cool, with a different final selection for each HVAC mode.
+FAN_CYCLES_BY_MODE = {0x00: (0, 1, 3), 0x01: (0, 1, 3), 0x20: (4, 1, 3), 0x21: (4, 1, 3)}
+FAN_MODES = {0: "off", 1: "low", 3: "high", 4: "auto"}
 HEAT_SOURCES = {0x11: "Heat Pump", 0x12: "Furnace", 0x10: "Auto Heat"}
 
 
@@ -57,8 +59,8 @@ class ZoneState:
         return self.fan >> 4
 
     @property
-    def cooling_selected(self) -> bool:
-        return self.mode in (0x20, 0x21)
+    def fan_cycle(self) -> tuple[int, ...]:
+        return FAN_CYCLES_BY_MODE.get(self.mode, ())
 
 
 class PrecisionPlexHvacControl:
@@ -163,15 +165,14 @@ class PrecisionPlexHvacControl:
         if read(state) not in order:
             raise HomeAssistantError("The current HVAC selection is outside the verified cycle")
         while (previous := read(state)) != desired:
-            if operation is Operation.NEXT_FAN and not state.cooling_selected:
-                raise HomeAssistantError("Next Fan has been verified only in Cool mode")
+            mode = state.mode
             expected = order[(order.index(previous) + 1) % len(order)]
             await self._send(
                 zone, operation, None,
-                lambda current: read(current) == previous and current.mode == state.mode,
+                lambda current: read(current) == previous and current.mode == mode,
             )
             state = await self._confirm(zone, read, previous, expected)
-            if operation is Operation.NEXT_FAN and not state.cooling_selected:
+            if operation is Operation.NEXT_FAN and state.mode != mode:
                 raise HomeAssistantError("The HVAC mode changed during the fan request")
 
     async def _set_mode(self, zone: int, desired: str | int) -> None:
@@ -189,9 +190,12 @@ class PrecisionPlexHvacControl:
             await self._set_mode(zone, desired)
 
     async def async_set_fan(self, zone: int, desired: int) -> None:
-        """Advance through the verified Cool fan cycle."""
+        """Advance through the fan cycle for the current HVAC mode."""
         async with self._lock:
-            await self._cycle(zone, Operation.NEXT_FAN, FAN_CYCLE,
+            order = self._require_state(zone).fan_cycle
+            if not order:
+                raise HomeAssistantError("Fan selection is available in Off and Cool")
+            await self._cycle(zone, Operation.NEXT_FAN, order,
                               lambda state: state.selected_fan, desired)
 
     async def async_set_temperature(self, zone: int, target: int, mode: str | int | None) -> None:

@@ -5,7 +5,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from homeassistant.components.climate import HVACMode
+from homeassistant.components.climate import HVACAction, HVACMode
 from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.precision_plex.climate import PrecisionPlexClimate
@@ -69,6 +69,42 @@ class HvacClimateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(front.fan_mode, "high")
         self.assertEqual(self.frames["hvac_zone_2_fan_raw"], 0x40)
         self.assertFalse(self.listeners)
+
+    async def test_off_cycles_low_high_off_without_a_mode_change(self):
+        self.update(hvac_zone_2_mode_raw=0x01, hvac_zone_2_fan_raw=0)
+        rear = PrecisionPlexClimate(self.control, self.coach, 2)
+        self.assertEqual(rear.fan_modes, ["off", "low", "high"])
+
+        async def send(*args, **kwargs):
+            await self.write(*args, **kwargs)
+            selected = (0x11, 0x37, 0x00)[len(self.packets) - 1]
+            operating = ("fan_low_running", "fan_high_running", "off_idle")[len(self.packets) - 1]
+            self.update(hvac_zone_2_fan_raw=selected, hvac_zone_2_operating_state=operating)
+
+        self.coach.async_write_command.side_effect = send
+        await rear.async_set_fan_mode("high")
+        self.assertEqual(rear.hvac_mode, HVACMode.OFF)
+        self.assertEqual(rear.hvac_action, HVACAction.FAN)
+        self.assertEqual(rear.fan_mode, "high")
+        await rear.async_set_fan_mode("off")
+        self.assertEqual(rear.hvac_action, HVACAction.OFF)
+        self.assertEqual(self.packets, [(2, 2, 72, 255), (2, 2, 72, 1), (2, 2, 72, 2)])
+
+    async def test_fan_gates_heat_and_distinguishes_off_from_cool(self):
+        front = PrecisionPlexClimate(self.control, self.coach, 1)
+        self.assertEqual(front.fan_modes, ["auto", "low", "high"])
+        with self.assertRaisesRegex(HomeAssistantError, "unavailable"):
+            await front.async_set_fan_mode("off")
+        for mode in (0x10, 0x11, 0x12):
+            self.update(hvac_zone_1_mode_raw=mode)
+            self.assertIsNone(front.fan_modes)
+            self.assertIsNone(front.fan_mode)
+            with self.assertRaisesRegex(HomeAssistantError, "Off and Cool"):
+                await front.async_set_fan_mode("low")
+        self.update(hvac_zone_1_mode_raw=0x00, hvac_zone_1_fan_raw=0)
+        with self.assertRaisesRegex(HomeAssistantError, "unavailable"):
+            await front.async_set_fan_mode("auto")
+        self.assertEqual(self.packets, [])
 
     async def test_rear_direct_heat_uses_rear_modes_and_front_stays_cool(self):
         async def send(*args, **kwargs):
