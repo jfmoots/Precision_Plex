@@ -214,6 +214,10 @@ PROFILE = {
     "manufacturer": "Forest River",
     "platform": "Precision Plex Wireless TP Monitor",
     "state_bits": STATE_BITS,
+    "hvac_zones": {
+        1: {"name": "Front", "mode_cycle": (0x20, 0x00, 0x11, 0x12, 0x10), "default_heat": 0x10},
+        2: {"name": "Rear", "mode_cycle": (0x21, 0x01, 0x11), "default_heat": 0x11},
+    },
     "command_payloads": COMMAND_PAYLOADS,
     "awning_light_tap_sequence": AWNING_LIGHT_TAP_SEQUENCE,
     "water_pump_tap": WATER_PUMP_TAP,

@@ -1101,7 +1101,7 @@ class PrecisionPlexStateCoordinator:
         self._command_client = None
 
     @asynccontextmanager
-    async def _ble_command_session(self, feedback_key: str | None):
+    async def _ble_command_session(self, feedback_key: str | None, *, require_short_lived: bool = False):
         """Serialize a complete write or hold with the appropriate BLE lifetime."""
         async with self._write_lock:
             if self._stopped:
@@ -1115,6 +1115,10 @@ class PrecisionPlexStateCoordinator:
                     else self._refresh_lin_command_health(notify=False)
                 )
             )
+            if require_short_lived and not command_only:
+                raise HomeAssistantError(
+                    "The HVAC command needs live PID37 feedback and an idle BLE monitor"
+                )
             try:
                 yield command_only
             finally:
@@ -1128,18 +1132,22 @@ class PrecisionPlexStateCoordinator:
 
     async def async_write_command(
         self,
-        payload: bytes,
+        payload: bytes | Callable[[], bytes],
         *,
         local_toggle_key: str | None = None,
         feedback_key: str | None = None,
+        require_short_lived: bool = False,
     ) -> None:
         """Write a known-good Precision Plex command payload."""
-        async with self._ble_command_session(feedback_key or local_toggle_key) as command_only:
+        async with self._ble_command_session(
+            feedback_key or local_toggle_key, require_short_lived=require_short_lived
+        ) as command_only:
             client, control_char = await self._async_get_control_char(command_only=command_only)
+            data = payload() if callable(payload) else payload
             if local_toggle_key is not None:
                 self._arm_local_toggle_intent(local_toggle_key)
             await asyncio.wait_for(
-                client.write_gatt_char(control_char, payload, response=True),
+                client.write_gatt_char(control_char, data, response=True),
                 timeout=GATT_TIMEOUT,
             )
 
