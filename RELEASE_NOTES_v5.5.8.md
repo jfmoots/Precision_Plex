@@ -1,5 +1,7 @@
 # Precision Plex v5.5.8 — Recorder-Friendly Telemetry
 
+> Historical release notes. Later versions supersede some behavior. See the [current guide](README.md) and [changelog](CHANGELOG.md).
+
 This release preserves fast, local LIN telemetry and failover while removing
 the reverse-engineering data that was creating excessive Home Assistant
 Recorder traffic.

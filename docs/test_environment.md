@@ -13,7 +13,13 @@ Precision Circuits Precision Plex
 Precision Circuits Wireless TP Monitor
 ```
 
-## Validated Functions
+## Recorded validation scope
+
+The feature list below records reference-coach observations, not a guarantee for
+every transport, power source, or coach layout. The released behavior is described
+in the [README](../README.md) and [architecture](architecture.md).
+
+## Reference functions
 
 - Awning Light
 - Water Pump
@@ -42,6 +48,11 @@ Precision Circuits Wireless TP Monitor
 - Position estimation
 - Wall-panel tracking
 - Bidirectional synchronization
+- Front and rear HVAC setpoint writes, Next Mode cycles, and Cool-mode Next Fan cycles with PID37 confirmation
+
+For direct climate selection, HomeKit behavior, battery-only limits, and deferred
+checks, see [HVAC controls and validation](hvac.md). The LIN Workbench contains
+later observations and local experiments beyond the published release.
 
 ## Validation Methods
 
@@ -69,7 +80,11 @@ The following items were checked and are not available in the Precision Plex mob
 - Native slide position telemetry
 - Native awning position telemetry
 
-Because those features are not exposed in the app for the reference coach, they are not part of the current target scope.
+These are limitations of the captured vendor-app profile, not the current
+integration scope. The integration now adds LIN power and HVAC telemetry,
+front/rear climate control, water-heater output-state feedback, optional slide
+encoders, and current-sense awning endpoints. It does not turn the tank-heater
+telemetry into a control or provide native factory position telemetry.
 
 ## Coach-Specific Notes
 

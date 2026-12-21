@@ -1,6 +1,17 @@
 # Protocol Overview
 
-## Communication Model
+## Current scope
+
+This page records the Bluetooth protocol used by the Wireless TP monitor. The
+current integration also uses a companion ESPHome LIN bridge for preferred
+field-level telemetry and supported native commands. Bluetooth subscriptions
+are retained as needed; short-lived command sessions are used when LIN can
+confirm results. See [architecture](architecture.md) for routing and fallback.
+
+[HVAC control](hvac.md) is now implemented despite its absence from the captured
+vendor-app profile. App diagnostic excerpts below are historical observations.
+
+## Bluetooth Communication Model
 
 The Precision Plex Wireless TP module exposes BLE services and characteristics used by the official mobile app. This integration uses the same communication path:
 
@@ -65,7 +76,7 @@ Known Home Assistant integration usage:
 - Control writes use the control characteristic observed at handle `0x0037` in app traces.
 - Level Monitor and generator telemetry are decoded from `02AA`, observed at handle `0x002B`.
 - State/status notifications are received from `02BB`-family streams.
-- Additional status/text notifications were observed on handles `0x0033` and `0x003A`, but they are not required for the current feature-complete decoder.
+- Additional status/text notifications were observed on handles `0x0033` and `0x003A`, but they are not required for the current decoder.
 
 ## Pairing / Bond Verification
 
@@ -178,7 +189,7 @@ AutoStop press:  55 1D 10 0B 00 3E 0B 00 00 00 00 00 00 00 00 2A
 Release:         55 1D 10 0B 00 3F 00 00 00 00 00 00 00 00 00 34
 ```
 
-See `docs/command_mapping.md` for the full control map.
+See [command mapping](command_mapping.md) for the recorded control map and [HVAC controls](hvac.md) for climate behavior.
 
 ## Coach Variability
 

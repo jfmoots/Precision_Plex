@@ -1,5 +1,7 @@
 # Precision Plex v5.5.6 — Fast PID1F/PID5E Command Intent
 
+> Historical release notes. Later versions supersede some behavior. See the [current guide](README.md) and [changelog](CHANGELOG.md).
+
 This release replaces transport-specific UI patches with one normalized LIN
 command-intent path. Pair it with ESPHome Precision Plex LIN firmware v0.6.3.
 

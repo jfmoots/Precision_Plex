@@ -1,11 +1,18 @@
-# Smart Slide Telemetry
+# Smart slide telemetry
 
-Optional ESP32 quadrature telemetry for Lippert/Schwintek slides.
+Optional ESPHome quadrature nodes provide motor feedback for the reference coach's Bedroom, Sofa, and Wardrobe slides.
 
-Wiring:
-- Motor1 Green -> GPIO18
-- Motor1 Yellow -> GPIO19
-- Motor2 Green -> GPIO21
-- Motor2 Yellow -> GPIO22
+The reference Lippert harness has thin Hall-sensor wires separate from motor-power wiring: red for sensor power, black for sensor ground, and green/yellow for the quadrature channels. Confirm the actual equipment and electrical interface before connecting a node; this is not a complete wiring schematic.
 
-Uses rotary_encoder quadrature decoding for accurate travel tracking.
+The original node example assigned:
+
+| Motor | Channel A | Channel B |
+| --- | --- | --- |
+| Motor 1 | GPIO18 | GPIO19 |
+| Motor 2 | GPIO21 | GPIO22 |
+
+These are installation-specific GPIO choices. Match the firmware and board in use.
+
+The current integration uses **both signed motor counts** after two-endpoint calibration, preserving direction and zero crossings. Older aggregate travel telemetry remains supported during migration, with timing fallback when telemetry is unavailable.
+
+Follow [position tracking and calibration](position_estimation.md). Reference counts are in [reference calibrations](reference_calibrations.md); use measured endpoints for the installed slide.

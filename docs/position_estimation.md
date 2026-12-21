@@ -1,99 +1,64 @@
-# Slide Position and Quadrature Telemetry
+# Cover position and encoder calibration
 
-## Overview
+## Position sources
 
-v5.2.0 uses two position models for Precision Plex slide covers:
+Cover position uses `0%` for fully retracted/closed and `100%` for fully extended/open.
 
-1. **Quadrature telemetry** when ESPHome Lippert slide telemetry nodes are available.
-2. **Timing estimation** as the fallback when telemetry is unavailable.
+For Bedroom, Sofa, and Wardrobe slides, the current integration supports:
 
-The patio awning continues to use the timing model.
+1. Signed counts from both ESPHome motor encoders after both signed endpoints have been calibrated.
+2. Legacy quadrature travel telemetry and its learned endpoints until signed calibration is complete.
+3. A time-based estimate when usable quadrature telemetry is unavailable.
 
-## Position Convention
+The patio awning has its own timing and optional current-sense endpoint logic; see [smart awning control](SMART_AWNING_CONTROL.md). It does not use slide encoder calibration.
 
-- `0%` = fully retracted / closed
-- `100%` = fully extended / open
+## Signed two-motor calibration
 
-## Quadrature Telemetry
+With the individual motor encoder entities available:
 
-Lippert 697096 slide controllers use Hall-effect motor feedback. The thin sensor wires in each 6-pin motor harness are separate from the heavy motor power wires.
+1. Fully retract the slide and allow counts to settle.
+2. Press that slide's **Reset Fully Retracted** button.
+3. Fully extend it, allow counts to settle, and press **Reset Fully Extended**.
 
-| Wire | Function |
-| --- | --- |
-| Thin Red | 5V Hall sensor power |
-| Thin Black | Hall sensor ground |
-| Thin Green | Quadrature Channel A |
-| Thin Yellow | Quadrature Channel B |
+These buttons record both motors at each endpoint. The integration infers each motor's extension direction independently and requires a measurable span from both motors. It preserves the learned endpoints across Home Assistant restarts.
 
-ESPHome `rotary_encoder` sensors decode each motor's Green/Yellow pair. The integration reads:
+Signed counts are used directly, including across encoder zero crossings. Each motor's travel is measured from its closed endpoint in the learned extension direction. Position uses the mean travel divided by the mean full stroke, clamped to 0–100%.
 
-- Quadrature Travel
-- Quadrature Sync Error
+The signed endpoints are set by the operator. Existing legacy calibration remains in use until a complete signed calibration is available. Failed, interrupted, or no-motion requests preserve learned calibration.
 
-The cover position is calculated from:
+## Legacy quadrature tracking
+
+Before signed calibration is complete, the integration can use the ESPHome aggregate travel sensor:
 
 ```text
-position = (quadrature_travel_total - quadrature_retracted_total)
-           / quadrature_full_travel * 100
+position = (travel_total - retracted_total) / full_travel * 100
 ```
 
-The value is clamped to the Home Assistant cover range of 0-100%.
+Reset buttons persist legacy endpoints when the signed motor readings are unavailable. Successful full endpoint movements can learn legacy endpoints; jogs, intermediate targets, and interrupted movements do not.
 
-## Tested Full-Travel Counts
+Historical full-stroke counts and timing defaults are recorded in [reference calibrations](reference_calibrations.md). They are specific to the reference coach, not replacements for calibration on another installation.
 
-| Slide | Full Travel Count |
-| --- | ---: |
-| Bedroom Slide | 21,727 |
-| Sofa Slide | 21,503 |
-| Wardrobe Slide | 13,873 |
+## Timing fallback
 
-## Startup Behavior
+Travel-time Number entities set the fallback estimate. Defaults are:
 
-When valid quadrature telemetry is present after a Home Assistant restart, the cover immediately uses `position_source: quadrature` and restores position from the ESPHome travel count. It does not wait for the first movement after restart.
+| Device | Open / Out | Close / In |
+| --- | ---: | ---: |
+| Patio Awning | 18 s | 25 s |
+| Bedroom Slide | 28 s | 24 s |
+| Wardrobe Slide | 18 s | 17 s |
+| Sofa Slide | 32 s | 28 s |
 
-`Reset Fully Retracted` records the current travel count as
-`quadrature_retracted_total`. `Reset Fully Extended` records the current travel
-count as `quadrature_extended_total`; the difference between those values is
-the calibrated `quadrature_full_travel`. Home Assistant restores both learned
-endpoints after restart. The controls apply to Bedroom, Wardrobe, and Sofa
-slides only.
-
-## Timing Fallback
-
-If quadrature telemetry is missing, unavailable, stale, or not installed, the cover uses the original timing model.
-
-Travel-time settings are exposed as Home Assistant Number entities:
-
-| Entity Purpose | Default |
-| --- | ---: |
-| Awning Open Seconds | 18 |
-| Awning Close Seconds | 25 |
-| Bed Slide Open Seconds | 28 |
-| Bed Slide Close Seconds | 24 |
-| Wardrobe Slide Open Seconds | 18 |
-| Wardrobe Slide Close Seconds | 17 |
-| Sofa Slide Open Seconds | 32 |
-| Sofa Slide Close Seconds | 28 |
+Timing is an estimate, not measured travel. A restored estimate does not establish a physical endpoint.
 
 ## Diagnostics
 
-Active quadrature telemetry appears in cover attributes:
+Cover attributes identify the active source and calibration, including:
 
-```yaml
-position_source: quadrature
-quadrature_available: true
-quadrature_calibrated: true
-quadrature_travel_total: 13875.5
-quadrature_retracted_total: 2.5
-quadrature_extended_total: 13875.5
-quadrature_full_travel: 13873
-quadrature_sync_error: 67
-quadrature_last_delta: 0
-```
+- `position_source`: `quadrature` or `time`.
+- `quadrature_available` and `quadrature_calibrated`.
+- `quadrature_signed_calibrated`.
+- `quadrature_signed_retracted_counts` and `quadrature_signed_extended_counts`.
+- Travel, full-stroke, synchronization-error, and delta values where available.
 
-Timing fallback appears as:
-
-```yaml
-position_source: time
-quadrature_available: false
-```
+Synchronization error is diagnostic information; it does not replace factory motor synchronization or interlocks. See [hardware requirements](HARDWARE.md).

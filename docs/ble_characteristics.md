@@ -48,6 +48,7 @@ Known commands include:
 - Generator Stop
 - Generator AutoStart
 - Generator AutoStop
+- Profile-specific HVAC setpoint, Next Mode, and Next Fan writes; see [HVAC controls](hvac.md)
 
 ## 02AA Notification Characteristic
 
@@ -114,10 +115,10 @@ PacketLogger captures also showed notifications on related handles such as:
 0x003A
 ```
 
-`0x003A` has been observed carrying ASCII coach/model text such as `GT 34M5 with 2AC`. These streams are documented for reference but are not required for the current feature-complete Home Assistant decoder.
+`0x003A` has been observed carrying ASCII coach/model text such as `GT 34M5 with 2AC`. These streams are documented for reference but are not required for the current Home Assistant decoder.
 
 ## Notes
 
-The integration maintains an active BLE subscription so Home Assistant can receive live updates from both Home Assistant commands and RV wall-panel/app actions.
+The integration subscribes to Bluetooth telemetry when that fallback is needed. With healthy LIN feedback it can release the monitor and use short-lived command-only sessions. HVAC writes require the short-lived path and fresh PID37 feedback. See [architecture](architecture.md).
 
 The Precision Plex Wireless TP module appears to allow only one active BLE client at a time. When Home Assistant is connected, the official mobile app may not be able to connect simultaneously.

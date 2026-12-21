@@ -81,3 +81,14 @@ The example dashboard also includes a Raspberry Pi temperature sensor from Home 
 ## Customization Required
 
 The dashboard YAML is intended as a starting point. Users should replace entity IDs with the entities available on their own coach and Home Assistant installation.
+
+## Version and dependencies
+
+This dashboard and its screenshots are an installation example, not a complete
+catalog of current integration entities. The example predates the v5.5.25 climate
+entities; see [HVAC controls](hvac.md) when adding thermostats.
+
+The YAML uses `custom:mini-graph-card`, which must be installed separately.
+Replace installation-specific entities and review each control before use.
+The LIN Workbench is a separate reference-installation dashboard and is not
+included in `dashboard/mooterhome_mobile.yaml`.

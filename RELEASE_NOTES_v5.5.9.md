@@ -1,5 +1,7 @@
 # Precision Plex v5.5.9 — Stable Awning Position After Restart
 
+> Historical release notes. Later versions supersede some behavior. See the [current guide](README.md) and [changelog](CHANGELOG.md).
+
 This release prevents the Patio Awning position estimate from drifting upward
 when Home Assistant restarts while the controller briefly reports a stale
 motion bit.

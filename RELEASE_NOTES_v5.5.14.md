@@ -1,5 +1,7 @@
 # Precision Plex v5.5.14 — Automatic Slide Endpoint Learning
 
+> Historical release notes. Later versions supersede some behavior. See the [current guide](README.md) and [changelog](CHANGELOG.md).
+
 This release fixes a second slide-position persistence path exposed by a full
 power-cycle test.
 

@@ -1,5 +1,7 @@
 # Precision Plex v5.5.5 — LIN Generator Runtime and Responsive Generator Commands
 
+> Historical release notes. Later versions supersede some behavior. See the [current guide](README.md) and [changelog](CHANGELOG.md).
+
 This release completes LIN-preferred generator telemetry and makes generator
 commands feel immediate without claiming the generator has changed state before
 the coach confirms it.

@@ -1,5 +1,7 @@
 # Precision Plex v5.5.11 — Authoritative Carefree Flip Completion
 
+> Historical release notes. Later versions supersede some behavior. See the [current guide](README.md) and [changelog](CHANGELOG.md).
+
 This release preserves the Patio Awning's synthetic 100% position after the
 entire configured smart-open sequence finishes.
 

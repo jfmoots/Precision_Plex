@@ -1,5 +1,7 @@
 # Precision Plex v5.5.4 — Command-Responsive PID32 Controls
 
+> Historical release notes. Later versions supersede some behavior. See the [current guide](README.md) and [changelog](CHANGELOG.md).
+
 This release makes Home Assistant controls respond immediately while retaining
 authoritative LIN and Bluetooth confirmation.
 

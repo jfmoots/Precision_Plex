@@ -1,5 +1,11 @@
 # State Mapping
 
+This page documents Bluetooth fields. Current entities prefer fresh LIN telemetry
+where available, including validated PIDBA cumulative generator runtime, with
+Bluetooth fallback for equivalent values. See [architecture](architecture.md)
+and [telemetry validation](telemetry_validation.md). HVAC feedback is described
+in [the HVAC guide](hvac.md).
+
 ## Level Monitor and Generator Telemetry
 
 The Level Monitor page and generator telemetry are decoded from the `02AA` status packet, observed at handle `0x002B`.

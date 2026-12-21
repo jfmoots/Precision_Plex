@@ -12,6 +12,8 @@ systems.
 - Offers Off, Low, and High for the fan in Off mode, and Auto, Low, and High in Cool mode. Heat-source presets follow each zone's supported modes.
 - Battery-only mode transitions remain unverified.
 
+See the [documentation index](docs/README.md) for setup, transport, HVAC, hardware, calibration, and protocol references. The [changelog](CHANGELOG.md) records released changes; supporting guides describe the current code.
+
 ## Supported systems
 
 - Coach battery voltage
@@ -20,6 +22,7 @@ systems.
 - Awning light, water pump, and water heater
 - Patio awning and Bedroom, Sofa, and Wardrobe slides
 - Tank heater, AC/converter, and ignition telemetry from LIN
+- Front and rear climate entities with setpoint, mode, and fan control over Bluetooth, confirmed by LIN PID37
 - Two-zone HVAC room temperature, setpoint, mode, phase, operating state, fan,
   and compressor-lockout telemetry from LIN
 - Optional slide quadrature and awning current-sensing enhancements
@@ -55,6 +58,11 @@ Start and Stop and the managed AutoStart and AutoStop actions also prefer LIN.
 The bridge acknowledges the command through PIDBA. AutoStart and AutoStop
 can continue after that acknowledgement.
 
+Since v5.5.24, Bluetooth commands use short-lived command-only sessions when
+fresh LIN feedback can confirm the result and no monitor connection is active.
+Existing connections are reused; subscribed Bluetooth fallback remains available
+when LIN feedback is unavailable. Held movements keep one session through release.
+
 The integration releases its idle Bluetooth connection when the complete
 LIN command set is available. If the bridge or an action becomes unavailable,
 the integration reconnects to Bluetooth and logs the outage. It logs recovery
@@ -85,7 +93,7 @@ movement immediately, regardless of whether the action began in Home
 Assistant, at the touchscreen, or through the Wireless TP path.
 
 PID32 remains authoritative confirmation. If it does not confirm an intent
-within 12 seconds, the temporary requested state expires back to telemetry.
+within 45 seconds, the temporary requested state expires back to telemetry.
 With older firmware that lacks intent events, Home Assistant commands retain
 the v5.5.5 local provisional-state fallback.
 
@@ -93,7 +101,7 @@ the v5.5.5 local provisional-state fallback.
 
 ### HACS
 
-1. Add this repository to HACS as a custom integration repository.
+1. In HACS Custom repositories, add `https://github.com/jfmoots/Precision_Plex` with category **Integration**.
 2. Install **Precision Plex**.
 3. Restart Home Assistant.
 4. Add Precision Plex from **Settings > Devices & services**.
@@ -103,6 +111,20 @@ the v5.5.5 local provisional-state fallback.
 Copy `custom_components/precision_plex` into the Home Assistant
 `custom_components` directory, restart Home Assistant, and add the integration
 from **Settings > Devices & services**.
+
+For updates, install the desired release through HACS or replace the integration folder, then restart Home Assistant. Reloading YAML does not load Python integration changes.
+
+### Initial pairing and maintenance
+
+Close the vendor app and select the discovered Precision Plex controller. On the wall panel, open **Setup → Wireless → Pair with Mobile**. The pairing window is brief; follow the setup form and reactivate it as needed until pairing completes.
+
+The integration's Configure options provide **ESPHome LIN bridge ID** and **Re-pair this Precision Plex controller**. Re-pairing rebuilds the host's Bluetooth pairing record and reloads the integration; use it after an adapter change or broken bond rather than adding a duplicate entry.
+
+### HVAC requirements
+
+Climate controls require a paired Wireless TP, fresh LIN PID37 feedback, and the short-lived Bluetooth command path. The Bluetooth-only installation does not provide climate feedback. Front Heat supports Heat Pump, Furnace, and Auto Heat; rear Heat uses Heat Pump.
+
+See [HVAC controls and validation](docs/hvac.md) for fan choices, HomeKit behavior, and unresolved hardware checks. Battery-only transitions and power-aware controls remain outside the validated release scope. The Workbench has also recorded generator-powered operation while the **120 V AC Present** flag remained off.
 
 ## Tested coach
 

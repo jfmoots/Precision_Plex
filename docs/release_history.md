@@ -1,4 +1,6 @@
-# Release History
+# Archived Release History
+
+> This historical archive ends at v5.5.16 and contains superseded behavior. Use the [current changelog](../CHANGELOG.md) for later releases and the [documentation index](README.md) for current guides.
 
 ## v5.5.16 - Immediate Toggle Feedback
 

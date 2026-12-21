@@ -84,7 +84,7 @@ Confirmed generator status values:
 
 ## Features Checked But Not Available in the Precision Plex App
 
-The following items are not available in the Precision Plex mobile app for this tested coach, so they are not included as current integration targets:
+The following were absent from the captured Precision Plex app profile. This list describes the app, not the current integration's scope:
 
 - HVAC / thermostat controls
 - Generator fault-code details beyond the decoded generator status field
@@ -94,6 +94,20 @@ The following items are not available in the Precision Plex mobile app for this 
 - Water heater telemetry
 - Native slide position telemetry
 - Native awning position telemetry
+
+## Current integration additions
+
+Beyond the captured vendor-app feature set, v5.5.25 includes front and rear
+climate entities, LIN HVAC and power telemetry, optional signed slide encoder
+position, and optional current-sense awning endpoints.
+
+Front equipment supports Heat Pump, Furnace, and Auto Heat; rear Heat uses
+Heat Pump. [HVAC controls and validation](../hvac.md) separates released behavior,
+recorded Workbench observations, and open checks. Battery-only transitions and
+power-source gating are not fully validated release features.
+
+See [position calibration](../position_estimation.md) for signed two-motor
+endpoints and [architecture](../architecture.md) for current LIN/Bluetooth routing.
 
 ## Reference Travel Times
 

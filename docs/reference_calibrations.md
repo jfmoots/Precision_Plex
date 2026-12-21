@@ -8,7 +8,7 @@ Different Precision Plex equipped coaches may expose different numbers of slides
 
 ## Quadrature Full-Travel Counts
 
-v5.2.0 uses ESPHome quadrature telemetry as the primary position source for the tested Bedroom, Sofa, and Wardrobe slide covers when telemetry is available.
+The counts below are historical aggregate quadrature measurements for the reference coach. Current releases prefer signed two-motor endpoint calibration when complete, retain legacy telemetry during migration, and use timing estimates when telemetry is unavailable. Follow [position calibration](position_estimation.md) for the current procedure.
 
 | Slide | Full Travel Count |
 | --- | ---: |
@@ -20,7 +20,7 @@ These values were measured from full-retract to full-extension using ESPHome `ro
 
 ## Timing Fallback Calibrations
 
-Timing remains available as a fallback and for the patio awning.
+Timing remains available as a fallback. The patio awning can additionally use [current-sense endpoint detection](SMART_AWNING_CONTROL.md).
 
 | Device | Open / Out | Close / In |
 | --- | ---: | ---: |

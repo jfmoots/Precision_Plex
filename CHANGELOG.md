@@ -1,5 +1,7 @@
 # Changelog
 
+Latest published integration: **v5.5.25**, matching the manifest. For current behavior, use the [README](README.md) and [documentation index](docs/README.md). Entries below describe their release at the time; later releases supersede earlier behavior.
+
 ## v5.5.25 - Georgetown HVAC controls
 
 - Adds front and rear climate entities for the verified Georgetown GT5 34M5 profile.
@@ -78,8 +80,9 @@
 - Pairs with LIN bridge firmware v0.6.5, which periodically resends complete
   telemetry after Home Assistant restarts.
 
-This file consolidates the former collection of individual release-note files.
-Detailed historical descriptions remain attached to their GitHub releases.
+This is the current release index. Older root-level release-note files and
+[archived history](docs/release_history.md) are retained for reference;
+detailed descriptions also remain attached to GitHub releases.
 
 ## v5.5.14 - Automatic Slide Endpoint Learning
 

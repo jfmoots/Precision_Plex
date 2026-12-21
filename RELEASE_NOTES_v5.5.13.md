@@ -1,5 +1,7 @@
 # Precision Plex v5.5.13 — Persistent Slide Quadrature Calibration
 
+> Historical release notes. Later versions supersede some behavior. See the [current guide](README.md) and [changelog](CHANGELOG.md).
+
 This release fixes quadrature endpoint calibration for the Bedroom, Wardrobe,
 and Sofa slides. Patio Awning behavior is unchanged.
 

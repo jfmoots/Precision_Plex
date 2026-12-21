@@ -1,5 +1,7 @@
 # Precision Plex v5.5.16 — Immediate Toggle Feedback
 
+> Historical release notes. Later versions supersede some behavior. See the [current guide](README.md) and [changelog](CHANGELOG.md).
+
 This release removes the visible delay and state bounce from awning-light and
 other latched-output commands.
 

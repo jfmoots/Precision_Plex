@@ -18,11 +18,11 @@ The integration performs frame-shape checks before decoding 02AA telemetry. Fram
 
 ## 02BB State Frame
 
-The 02BB notification stream carries state words used by the app-visible switches, covers, lights, and movement flags. Cover entities expose raw 02BB bytes and state words as diagnostic attributes.
+The 02BB notification stream carries state words used by the app-visible switches, covers, lights, and movement flags. High-frequency raw packet data is kept in Download diagnostics and optional diagnostic entities rather than ordinary operational entity attributes. A one-sample state change that returns to the previous stable value is counted and logged as a rejected transient; the returning stable frame still refreshes Bluetooth freshness.
 
 ## Quadrature Slide Telemetry
 
-v5.2.0 adds optional ESPHome quadrature slide telemetry for Bedroom, Sofa, and Wardrobe slides.
+The current integration uses signed counts from both motors after two-endpoint calibration, with legacy ESPHome quadrature travel support during migration. See [position tracking](position_estimation.md).
 
 The integration validates telemetry availability before using it as the cover position source. If quadrature entities are missing or unavailable, the cover falls back to the existing timing model.
 
@@ -43,6 +43,23 @@ Tested full-travel values:
 | Wardrobe | 13,873 | ~64-67 counts |
 
 The sync error value is a diagnostic difference between the two decoded motor positions. It is not currently used to block movement.
+
+## LIN freshness and command confirmation
+
+Fresh LIN telemetry is preferred field by field. Bridge heartbeat loss makes LIN
+unavailable after four seconds; rotating source values can remain last known
+for up to 30 seconds while the heartbeat is healthy. Command availability checks
+require the relevant live feedback and action, rather than treating last-known
+values as fresh.
+
+The LIN transport sensor reports per-source Fresh, Last known, and Unavailable
+states and fresh-to-stale episode counts/timestamps. Counters reset with the
+integration. Separate diagnostics report bridge/bus health, generator command
+problems, and output/motion command problems.
+
+PID32 output/motion provisional-state confirmation currently uses a 45-second
+window. Generator and HVAC use their own confirmation paths. See
+[architecture](architecture.md) and [HVAC validation](hvac.md).
 
 ## Propane Validation
 
@@ -88,4 +105,4 @@ Other mapped generator states include AutoStart Accepted, Stop Accepted, AutoSta
 
 ## Generator Runtime
 
-Generator runtime is protected by sanity checks. Runtime candidates are rejected if they move backwards, jump implausibly, or come from malformed telemetry. The last known good runtime is retained when an invalid candidate is rejected.
+Cumulative runtime prefers validated LIN PIDBA with Bluetooth fallback. Bluetooth generator runtime is protected by sanity checks. Runtime candidates are rejected if they move backwards, jump implausibly, or come from malformed telemetry. The last known good runtime is retained when an invalid candidate is rejected.

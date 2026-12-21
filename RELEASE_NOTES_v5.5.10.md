@@ -1,5 +1,7 @@
 # Precision Plex v5.5.10 — Stable Carefree Flip Endpoint
 
+> Historical release notes. Later versions supersede some behavior. See the [current guide](README.md) and [changelog](CHANGELOG.md).
+
 This release keeps the Patio Awning's synthetic 100% position intact after the
 smart current-sense Carefree Flip sequence.
 

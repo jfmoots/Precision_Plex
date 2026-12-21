@@ -1,76 +1,49 @@
 # Architecture
 
-## Project Evolution
+This guide describes the current v5.5.25 integration. The earlier persistent-Bluetooth design is part of the [release history](../CHANGELOG.md).
 
-The Precision Plex integration began as a monitoring and control experiment for a single awning light circuit.
-
-The early architecture attempted to preserve coexistence with the Precision Circuits Wireless TP mobile application by using short-lived BLE connections. Home Assistant connected, issued a command or read state, and disconnected.
-
-That approach worked for limited control, but it introduced several limitations:
-
-- Slow command startup
-- Missed wall-panel state changes
-- Limited real-time synchronization
-- No reliable position tracking
-- Incomplete replacement for the Wireless TP application
-
-The v2.x architecture intentionally changed direction.
-
-## Current Architecture
-
-The integration now maintains a persistent Bluetooth Low Energy connection to the Precision Plex Wireless TP monitor.
-
-This lets Home Assistant act as the primary BLE client and receive live state notifications while also issuing commands.
+## Transport model
 
 ```text
-RV Wall Panel
-    ⇅
-Precision Plex Controller
-    ⇅ LIN
-ESPHome Precision Plex LIN Bridge
-    ⇅ Home Assistant event
-Home Assistant
-
-Precision Plex Controller
-    ⇅ LIN
-Precision Plex Wireless TP Monitor
-    ⇅ BLE
-Home Assistant
+Precision Plex controller / coach LIN bus
+    ├── ESPHome LIN bridge ── snapshots and native actions ── Home Assistant
+    └── Wireless TP monitor ── Bluetooth commands / notifications ── Home Assistant
 ```
 
-## Why Persistent BLE Is Required
+The coordinator merges telemetry field by field. Fresh LIN values take priority; Bluetooth is a fallback where equivalent data is decoded. Some features, including climate entities, require LIN feedback and have no Bluetooth-only telemetry equivalent.
 
-Persistent BLE enables:
+Native LIN actions are preferred for supported outputs, motion, and generator commands when the bridge and the required action/feedback are healthy. Bluetooth fallback is allowed when LIN was unavailable before sending or explicitly reports that nothing was sent. An ambiguous result or safety refusal ends the request rather than risking a duplicate action.
 
-- Near real-time state updates
-- Immediate wall-panel synchronization
-- Fast command response
-- Reliable bidirectional communication
-- Cover and slide position estimation
-- Reduced connection setup latency
+See the [README transport guide](../README.md#transport-behavior) for bridge version requirements and freshness limits.
 
-The current integration uses a hybrid transport model. The ESPHome LIN bridge
-is preferred for decoded telemetry, while Bluetooth remains the command path
-and field-level telemetry fallback. Firmware v0.6.3 also normalizes the fast
-PID1F touchscreen and PID5E Wireless TP command channels into one command-intent
-event stream. The integration overlays that requested state immediately while
-PID32/02BB remains authoritative confirmation. A local HA-only overlay is kept
-solely for compatibility with older bridges.
+## Bluetooth lifetime
 
-The Wireless TP module appears to support only one active BLE connection at a time. Because of this, the Precision Circuits mobile app may not connect while Home Assistant is connected.
+Bluetooth is no longer required to stay connected continuously:
 
-This is an intentional tradeoff. The project goal is now to replace the Wireless TP app with Home Assistant-native controls.
+- With the complete LIN command path healthy, the idle Bluetooth monitor is released.
+- When fresh LIN feedback can confirm a Bluetooth command and there is no active monitor connection, the coordinator uses a short-lived command-only session.
+- An existing Bluetooth connection is reused. Subscribed monitoring remains available when LIN feedback is unavailable.
+- A held awning or slide movement retains one session through release. Stop prevents a held command from being resent after reconnect.
+- HVAC writes require fresh PID37 feedback and an idle Bluetooth monitor; they use the short-lived path.
 
-## Design Goals
+The Wireless TP appears to support only one active Bluetooth client. The vendor app may be unable to connect while Home Assistant holds a session. Short-lived writes reduce connection occupancy; they do not guarantee simultaneous client access.
 
-- Keep Home Assistant synchronized with wall-panel activity
-- Represent RV systems as native HA entities
-- Support safe physical motion control
-- Keep travel-time calibration user-editable
-- Document the reverse-engineered protocol for future coaches
+## State and confirmation
 
-## v5.2.0 Slide Position Architecture
+Fast PID1F/PID5E command intents provide provisional output/motion state. PID32 or Bluetooth 02BB feedback confirms that state. The current PID32 command-confirmation window is **45 seconds**, superseding the earlier 12-second window. Older bridge firmware retains the local Home Assistant provisional-state fallback.
 
-Slide covers now use a two-layer position model. When ESPHome quadrature telemetry is available, the cover calculates position from decoded Lippert motor Hall sensor travel counts. When telemetry is not available, the cover falls back to the existing time-based estimator.
+Generator commands use PIDBA feedback. Acknowledging a managed AutoStart/AutoStop request does not mean the sequence has finished. Climate commands are checked against PID37 after each step; Bluetooth delivery alone is not HVAC confirmation.
 
-This keeps the integration compatible with installations that do not have ESPHome telemetry nodes while allowing the tested Georgetown GT5 slide rooms to report actual encoder-derived position.
+LIN source freshness, command-path health, and raw diagnostics are separate. The integration can retain a last-known source value while still refusing a command that requires fresh feedback.
+
+## Covers and climate
+
+Slides use signed two-motor encoder calibration when complete and available, legacy quadrature telemetry during migration, and timing estimates when telemetry is unavailable. See [position tracking](position_estimation.md).
+
+The smart patio awning combines controller motion feedback with optional motor-current endpoint detection. A retract timeout without a seat event produces unknown position and `awning_close_unconfirmed`. See [smart awning control](SMART_AWNING_CONTROL.md).
+
+Front and rear climate entities are profile-specific. See [HVAC controls and validation](hvac.md) for supported selections and open hardware checks.
+
+## Coach profiles
+
+Only the Georgetown GT5 34M5 profile is currently registered. Its mappings define circuits, commands, and supported HVAC cycles. A different coach needs validated mappings, not just a different display name. See [coach profiles](coach_profiles.md).

@@ -1,6 +1,10 @@
 # Command Mapping
 
-All known commands are written to the control characteristic:
+This page records Bluetooth commands for the Georgetown profile. Current output,
+motion, and generator commands may prefer native LIN; see [architecture](architecture.md).
+[HVAC commands and feedback](hvac.md) are covered separately.
+
+Bluetooth commands are written to the control characteristic:
 
 ```text
 03726f62-6f74-7061-6a61-6d61732e6361
@@ -10,11 +14,16 @@ All known commands are written to the control characteristic:
 
 ### Awning Light Toggle
 
+The integration sends this two-frame tap sequence:
+
 ```text
-55 1D 10 0B 00 3F 00 00 00 00 00 00 00 00 00 34
+Press / toggle:  55 1D 10 0B 00 00 00 00 00 00 00 00 00 00 00 73
+Release / idle:  55 1D 10 0B 00 3F 00 00 00 00 00 00 00 00 00 34
 ```
 
-Status: Verified
+Status: Verified. The legacy ON/OFF constant names are compatibility exports,
+not separate state-setting commands. v5.5.24 corrected the press/release labels
+without changing the tested sequence.
 
 ### Water Pump Toggle
 
@@ -151,7 +160,7 @@ On the tested coach, the authoritative PID32 output bitmap uses a slower
 rotating schedule. PID1F and PID5E carry command intent much sooner. Firmware
 v0.6.3 normalizes both channels and the integration publishes that requested
 state immediately. The next matching PID32 or BLE 02BB value confirms the
-request without a visible reversal. If confirmation does not arrive within 12
+request without a visible reversal. If confirmation does not arrive within 45
 seconds, the integration returns to authoritative telemetry.
 
 Captured LIN command behavior uses the lower movement opcode for the initial

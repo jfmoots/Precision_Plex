@@ -1,5 +1,7 @@
 # Precision Plex v5.5.7 — Thread-Safe LIN Updates
 
+> Historical release notes. Later versions supersede some behavior. See the [current guide](README.md) and [changelog](CHANGELOG.md).
+
 This maintenance release makes LIN-driven entity updates compliant with Home
 Assistant's event-loop threading requirements.
 

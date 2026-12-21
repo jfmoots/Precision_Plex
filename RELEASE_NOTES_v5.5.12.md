@@ -1,5 +1,7 @@
 # Precision Plex v5.5.12 — Persistent Awning Endpoints
 
+> Historical release notes. Later versions supersede some behavior. See the [current guide](README.md) and [changelog](CHANGELOG.md).
+
 This release keeps the Patio Awning's synthetic closed and extended positions
 stable across Home Assistant restarts and external wall-panel movement.
 

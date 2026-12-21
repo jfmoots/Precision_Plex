@@ -1,5 +1,7 @@
 # Precision Plex v5.5.15 — Restart-Safe LIN Synchronization
 
+> Historical release notes. Later versions supersede some behavior. See the [current guide](README.md) and [changelog](CHANGELOG.md).
+
 This release prevents a retained LIN command from being treated as new after
 Home Assistant restarts.
 
