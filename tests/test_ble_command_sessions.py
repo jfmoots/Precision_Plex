@@ -86,6 +86,43 @@ class TestBleCommandSessions(unittest.IsolatedAsyncioTestCase):
         self.plex._connect_ble.assert_not_awaited()
         self.client.write_gatt_char.assert_not_awaited()
 
+    async def test_hvac_sequence_keeps_one_connection_and_lock_until_complete(self):
+        async with self.plex.async_hvac_command_session("hvac_zone_1_setpoint") as write:
+            await write(lambda: b"mode")
+            self.assertTrue(self.plex._write_lock.locked())
+            self.client.disconnect.assert_not_awaited()
+            await write(lambda: b"setpoint")
+            await write(lambda: b"fan")
+        self.plex._connect_ble.assert_awaited_once()
+        self.assertEqual(self.client.write_gatt_char.await_count, 3)
+        self.client.disconnect.assert_awaited_once()
+        self.assertFalse(self.plex._write_lock.locked())
+
+    async def test_hvac_session_does_not_reconnect_or_replay_after_link_loss(self):
+        async with self.plex.async_hvac_command_session("hvac_zone_1_setpoint") as write:
+            await write(lambda: b"mode")
+            self.client.is_connected = False
+            with self.assertRaises(coordinator.BleakError):
+                await write(lambda: b"fan")
+        self.plex._connect_ble.assert_awaited_once()
+        self.client.write_gatt_char.assert_awaited_once()
+
+    async def test_hvac_session_disconnects_on_failed_step(self):
+        self.client.write_gatt_char.side_effect = coordinator.BleakError("uncertain delivery")
+        with self.assertRaises(coordinator.BleakError):
+            async with self.plex.async_hvac_command_session("hvac_zone_1_setpoint") as write:
+                await write(lambda: b"mode")
+        self.client.write_gatt_char.assert_awaited_once()
+        self.client.disconnect.assert_awaited_once()
+        self.assertFalse(self.plex._write_lock.locked())
+
+    async def test_bridge_hvac_refuses_when_pi_monitor_owns_ble(self):
+        self.plex._client = self.client
+        self.plex.lin.async_hvac_ble_command = AsyncMock()
+        with self.assertRaisesRegex(HomeAssistantError, "idle Pi BLE monitor"):
+            await self.plex.async_hvac_via_bridge(1, {"mode": 0x20})
+        self.plex.lin.async_hvac_ble_command.assert_not_awaited()
+
     async def test_stale_feedback_uses_subscribed_fallback(self):
         self.plex.lin.has_command_feedback.return_value = False
         await self.plex.async_write_command(b"command", feedback_key="generator_status")

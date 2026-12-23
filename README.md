@@ -5,12 +5,13 @@ systems.
 
 ## Current release
 
-**v5.5.26 - Slide encoder feedback recovery**
+**v5.5.27 - Coordinated HVAC sessions and slide feedback protection**
 
-- Blocks Open, Close, Set Position, and Jog for calibrated slides when encoder feedback is missing; Stop remains available.
-- Retains the last encoder position during feedback loss instead of advancing a time estimate.
-- Monitors feedback availability throughout active slide commands and stops the hold stream if readings disappear.
-- Documents initial encoder publication after telemetry-node restart. Stationary restart and reconnect checks passed on the reference coach; physical movement and cold power-loss tests remain pending.
+- Adds `precision_plex.set_hvac` to apply mode, temperature, and fan settings as one ordered request.
+- Keeps one Bluetooth connection across all confirmed steps in an HVAC request, with touchscreen-change checks and mode-settling handling.
+- Preserves the local optional bridge HVAC interface, gated by an explicit capability advertisement. Existing RC7 firmware continues using the Pi for HVAC commands.
+- Includes v5.5.26's calibrated-slide missing-feedback protection and encoder startup-reporting guidance.
+- Passes 73 simulated integration tests. No new hardware movement or HVAC command tests were performed for this release.
 
 See the [documentation index](docs/README.md) for setup, transport, HVAC, hardware, calibration, and protocol references. The [changelog](CHANGELOG.md) records released changes; supporting guides describe the current code.
 

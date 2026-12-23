@@ -24,6 +24,7 @@ _LOGGER = logging.getLogger(__name__)
 LIN_SNAPSHOT_EVENT = "esphome.precision_plex_lin_snapshot"
 SNAPSHOT_MAX_AGE_SECONDS = 4.0
 OUTPUT_COMMAND_TIMEOUT_SECONDS = 7.0
+HVAC_BLE_RESPONSE_TIMEOUT_SECONDS = 30.0
 LIN_MOTION_KEYS = ("awning", "bedroom_slide", "sofa_slide", "wardrobe_slide")
 LIN_CONTROL_KEYS = frozenset({"awning_light", "water_heater", "water_pump"})
 SOURCE_GRACE_SECONDS = 30.0
@@ -454,6 +455,41 @@ class PrecisionPlexLinTelemetry:
         raise HomeAssistantError(
             f"LIN command for {key} reported {status}. Check the reported state."
         )
+
+    @property
+    def hvac_ble_capable(self) -> bool:
+        """Whether the reporting LIN bridge supports the HVAC BLE transaction."""
+        return self.snapshot_fresh and self._snapshot.get("hvac_ble_capable") is True
+
+    async def async_hvac_ble_command(self, zone: int, data: dict[str, int]) -> bool:
+        """Return False only for a correlated, explicit zero-write refusal."""
+        action = self._command_action("hvac_ble", "hvac_ble_capable", f"hvac_zone_{zone}_active")
+        if action is None:
+            raise HomeAssistantError("The LIN bridge's HVAC BLE action is unavailable")
+        request_id = uuid4().hex
+        try:
+            result = await asyncio.wait_for(
+                self.hass.services.async_call(
+                    "esphome", action, {**data, "zone": zone, "request_id": request_id},
+                    blocking=True, return_response=True,
+                ),
+                timeout=HVAC_BLE_RESPONSE_TIMEOUT_SECONDS,
+            )
+        except (TimeoutError, HomeAssistantError) as err:
+            raise HomeAssistantError("The bridge HVAC write outcome is unknown") from err
+        if isinstance(result, dict) and result.get("request_id") == request_id:
+            status, writes = result.get("status"), result.get("writes")
+            if type(writes) is int:
+                if status == "not_sent" and writes == 0:
+                    _LOGGER.info("Bridge reported zero HVAC writes for zone %s; using the Pi", zone)
+                    return False
+                if (status == "confirmed" and 1 <= writes <= 7) or (status == "already" and writes == 0):
+                    _LOGGER.debug("Bridge HVAC confirmed zone %s with %s writes", zone, writes)
+                    return True
+                if status in ("busy", "rejected") and writes == 0:
+                    reason = result.get("reason", status)
+                    raise HomeAssistantError(f"The bridge declined the HVAC request: {reason}")
+        raise HomeAssistantError("The bridge HVAC write outcome is unknown")
 
     def motion_action(self, key: str) -> str | None:
         """Find the native leased motion action on the active bridge."""

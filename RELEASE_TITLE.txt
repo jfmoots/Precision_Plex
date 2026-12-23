@@ -1,1 +1,1 @@
-Precision Plex v5.5.26 - Slide encoder feedback recovery
+Precision Plex v5.5.27 - Coordinated HVAC sessions and slide feedback protection

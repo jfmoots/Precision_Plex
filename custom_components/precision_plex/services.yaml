@@ -1,0 +1,35 @@
+set_hvac:
+  name: Set HVAC
+  description: Apply mode, temperature, and fan settings in order over one Bluetooth connection.
+  target:
+    entity:
+      - integration: precision_plex
+        domain: climate
+  fields:
+    hvac_mode:
+      name: Mode
+      selector:
+        select:
+          options:
+            - "off"
+            - cool
+            - heat
+    temperature_f:
+      name: Setpoint
+      selector:
+        number:
+          min: 45
+          max: 100
+          step: 1
+          unit_of_measurement: °F
+          mode: box
+    fan_mode:
+      name: Fan setting
+      description: Off mode supports Off, Low, and High. Cool supports Auto, Low, and High.
+      selector:
+        select:
+          options:
+            - "off"
+            - auto
+            - low
+            - high

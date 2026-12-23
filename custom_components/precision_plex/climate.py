@@ -4,23 +4,51 @@ from __future__ import annotations
 
 from typing import Any
 
+import voluptuous as vol
+
 from homeassistant.components.climate import ClimateEntity, ClimateEntityFeature, HVACAction, HVACMode
-from homeassistant.components.climate.const import ATTR_HVAC_MODE
+from homeassistant.components.climate.const import (
+    ATTR_FAN_MODE,
+    ATTR_HVAC_MODE,
+    DOMAIN as CLIMATE_DOMAIN,
+)
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_platform, service
 from homeassistant.helpers.device_registry import CONNECTION_BLUETOOTH
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
 from .hvac import FAN_MODES, HEAT_SOURCES, MAX_SETPOINT, MIN_SETPOINT, PrecisionPlexHvacControl
 
+_SET_HVAC_SCHEMA = {
+    vol.Optional(ATTR_HVAC_MODE): vol.In((HVACMode.OFF, HVACMode.COOL, HVACMode.HEAT)),
+    vol.Optional("temperature_f"): vol.All(
+        vol.Coerce(int), vol.Range(min=MIN_SETPOINT, max=MAX_SETPOINT),
+    ),
+    vol.Optional(ATTR_FAN_MODE): vol.In(tuple(FAN_MODES.values())),
+}
+
+
+def async_register_hvac_action(hass: HomeAssistant) -> None:
+    """Register a single action for coordinated HVAC changes."""
+    if hasattr(service, "async_register_platform_entity_service"):
+        service.async_register_platform_entity_service(
+            hass, DOMAIN, "set_hvac", entity_domain=CLIMATE_DOMAIN,
+            func="async_set_hvac", schema=_SET_HVAC_SCHEMA,
+        )
+
 
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Add one climate entity for each verified zone on this coach."""
+    if not hasattr(service, "async_register_platform_entity_service"):
+        entity_platform.async_get_current_platform().async_register_entity_service(
+            "set_hvac", _SET_HVAC_SCHEMA, "async_set_hvac",
+        )
     coordinator = hass.data[DOMAIN][entry.entry_id]
     control = PrecisionPlexHvacControl(coordinator)
     async_add_entities(
@@ -167,12 +195,29 @@ class PrecisionPlexClimate(ClimateEntity):
             self._zone, round(temperature), self._mode_target(mode) if mode is not None else None,
         )
 
-    async def async_set_fan_mode(self, fan_mode: str) -> None:
+    @staticmethod
+    def _fan_target(fan_mode: str) -> int:
         for code, label in FAN_MODES.items():
             if label == fan_mode:
-                await self._control.async_set_fan(self._zone, code)
-                return
+                return code
         raise HomeAssistantError("This fan mode is unavailable")
+
+    async def async_set_hvac(
+        self, *, hvac_mode: HVACMode | None = None, temperature_f: int | None = None,
+        fan_mode: str | None = None,
+    ) -> None:
+        """Apply the supplied settings as one confirmed request."""
+        if hvac_mode is None and temperature_f is None and fan_mode is None:
+            raise HomeAssistantError("Select at least one HVAC setting")
+        await self._control.async_apply(
+            self._zone,
+            mode=self._mode_target(hvac_mode) if hvac_mode is not None else None,
+            target=temperature_f,
+            fan=self._fan_target(fan_mode) if fan_mode is not None else None,
+        )
+
+    async def async_set_fan_mode(self, fan_mode: str) -> None:
+        await self._control.async_set_fan(self._zone, self._fan_target(fan_mode))
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:
         if not self.preset_modes or preset_mode not in self._heat_sources:

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import IntEnum
 from functools import cached_property
@@ -22,6 +22,10 @@ if TYPE_CHECKING:
 MIN_SETPOINT = 45
 MAX_SETPOINT = 100
 CONFIRM_TIMEOUT = 6
+MODE_SETTLE_SECONDS = 0.6
+BRIDGE_SEQUENCE_RESERVATION = 8
+
+HvacWrite = Callable[[Callable[[], bytes]], Awaitable[None]]
 # Georgetown's Android profile uses its two-speed AC fan capability in
 # Off and Cool, with a different final selection for each HVAC mode.
 FAN_CYCLES_BY_MODE = {0x00: (0, 1, 3), 0x01: (0, 1, 3), 0x20: (4, 1, 3), 0x21: (4, 1, 3)}
@@ -108,117 +112,159 @@ class PrecisionPlexHvacControl:
             raise HomeAssistantError("Live Precision Plex HVAC feedback is unavailable")
         return state
 
-    async def _send(self, zone: int, operation: Operation, target: int | None,
-                    check_state: Callable[[ZoneState], bool]) -> None:
+    async def _reserve_sequence(self, count: int = 1) -> int:
         if self._sequence is None:
             stored = (await self._store.async_load() or {}).get("next_sequence")
             self._sequence = stored if type(stored) is int and 1 <= stored <= 255 else 1 + randbelow(255)
-
         sequence = self._sequence
-        self._sequence = sequence % 255 + 1
-        # Reserve the sequence before connecting. A write failure can leave delivery uncertain.
+        self._sequence = (sequence - 1 + count) % 255 + 1
+        # A lost response can still leave these values in use by the Wireless TP.
         await self._store.async_save({"next_sequence": self._sequence})
+        return sequence
 
-        def prepare_write() -> bytes:
+    async def _step(
+        self, write: HvacWrite, zone: int, operation: Operation, state: ZoneState,
+        read: Callable[[ZoneState], int], expected: int,
+    ) -> ZoneState:
+        previous = read(state)
+        sequence = await self._reserve_sequence()
+
+        changed = asyncio.Event()
+        started = False
+        unexpected = False
+
+        def observe() -> None:
+            nonlocal unexpected
+            if not started:
+                return
+            current = self.state(zone)
+            if current is not None:
+                value = read(current)
+                if operation is Operation.NEXT_MODE or current.mode == state.mode:
+                    if value == expected:
+                        changed.set()
+                        return
+                    if value == previous and not changed.is_set():
+                        return
+            unexpected = True
+            changed.set()
+
+        def prepare() -> bytes:
+            nonlocal started
             current = self._require_state(zone)
-            if not check_state(current):
+            if current.mode != state.mode or read(current) != previous:
                 raise HomeAssistantError("The touchscreen or another control changed the HVAC state")
-            return encode_hvac_command(
-                zone, operation, current.target if target is None else target, sequence
-            )
+            started = True
+            target = expected if operation is Operation.SETPOINT else current.target
+            return encode_hvac_command(zone, operation, target, sequence)
 
+        unsubscribe = self._coordinator.async_add_listener(observe)
         try:
-            await self._coordinator.async_write_command(
-                prepare_write,
-                feedback_key=f"hvac_zone_{zone}_setpoint",
-                require_short_lived=True,
-            )
-        except (BleakError, TimeoutError, OSError) as err:
-            raise HomeAssistantError("Precision Plex could not complete the HVAC BLE write") from err
-
-    async def _confirm(self, zone: int, read: Callable[[ZoneState], int],
-                       previous: int, expected: int) -> ZoneState:
-        updated = asyncio.Event()
-
-        def check() -> None:
-            if (current := self.state(zone)) is None or read(current) != previous:
-                updated.set()
-
-        unsubscribe = self._coordinator.async_add_listener(check)
-        try:
-            check()
-            await asyncio.wait_for(updated.wait(), timeout=CONFIRM_TIMEOUT)
-        except TimeoutError as err:
-            raise HomeAssistantError("PID37 did not confirm the HVAC command") from err
+            await write(prepare)
+            observe()
+            try:
+                await asyncio.wait_for(changed.wait(), timeout=CONFIRM_TIMEOUT)
+            except TimeoutError as err:
+                raise HomeAssistantError("PID37 did not confirm the HVAC command") from err
+            if not unexpected and operation is Operation.NEXT_MODE:
+                # The new mode can arrive before the coach restores its remembered target.
+                await asyncio.sleep(MODE_SETTLE_SECONDS)
+            observe()
+            if unexpected:
+                raise HomeAssistantError("PID37 reported an unexpected HVAC change")
+            return self._require_state(zone)
         finally:
             unsubscribe()
-        current = self._require_state(zone)
-        if read(current) != expected:
-            raise HomeAssistantError("PID37 reported an unexpected HVAC change")
-        return current
 
-    async def _cycle(self, zone: int, operation: Operation, order: tuple[int, ...],
-                     read: Callable[[ZoneState], int], desired: int) -> None:
-        if desired not in order:
-            raise HomeAssistantError("This HVAC selection is unavailable for the zone")
-        state = self._require_state(zone)
-        if read(state) not in order:
-            raise HomeAssistantError("The current HVAC selection is outside the verified cycle")
+    async def _cycle(
+        self, write: HvacWrite, zone: int, operation: Operation, state: ZoneState,
+        order: tuple[int, ...], read: Callable[[ZoneState], int], desired: int,
+    ) -> ZoneState:
         while (previous := read(state)) != desired:
-            mode = state.mode
             expected = order[(order.index(previous) + 1) % len(order)]
-            await self._send(
-                zone, operation, None,
-                lambda current: read(current) == previous and current.mode == mode,
-            )
-            state = await self._confirm(zone, read, previous, expected)
-            if operation is Operation.NEXT_FAN and state.mode != mode:
-                raise HomeAssistantError("The HVAC mode changed during the fan request")
+            state = await self._step(write, zone, operation, state, read, expected)
+        return state
 
-    async def _set_mode(self, zone: int, desired: str | int) -> None:
-        zone_profile = self.zones[zone]
-        order = zone_profile["mode_cycle"]
-        if desired == "heat":
-            if self._require_state(zone).mode in HEAT_SOURCES:
-                return
-            desired = zone_profile["default_heat"]
-        await self._cycle(zone, Operation.NEXT_MODE, order, lambda state: state.mode, desired)
-
-    async def async_set_mode(self, zone: int, desired: str | int) -> None:
-        """Advance to a requested verified mode."""
-        async with self._lock:
-            await self._set_mode(zone, desired)
-
-    async def async_set_fan(self, zone: int, desired: int) -> None:
-        """Advance through the fan cycle for the current HVAC mode."""
-        async with self._lock:
-            order = self._require_state(zone).fan_cycle
-            if not order:
-                raise HomeAssistantError("Fan selection is available in Off and Cool")
-            await self._cycle(zone, Operation.NEXT_FAN, order,
-                              lambda state: state.selected_fan, desired)
-
-    async def async_set_temperature(self, zone: int, target: int, mode: str | int | None) -> None:
-        """Apply a mode and setpoint as one serialized request."""
-        if not MIN_SETPOINT <= target <= MAX_SETPOINT:
+    async def async_apply(
+        self, zone: int, *, mode: str | int | None = None,
+        target: int | None = None, fan: int | None = None,
+    ) -> None:
+        """Apply mode, setpoint and fan in order over one BLE connection."""
+        if target is not None and not MIN_SETPOINT <= target <= MAX_SETPOINT:
             raise HomeAssistantError("The requested Precision Plex setpoint is outside the supported range")
         async with self._lock:
-            if mode is not None:
-                initial_mode = self._require_state(zone).mode
-                await self._set_mode(zone, mode)
-                selected_mode = self._require_state(zone).mode
-                if selected_mode != initial_mode:
-                    # PID37 can report the new mode before restoring its remembered target.
-                    await asyncio.sleep(0.6)
-                    if self._require_state(zone).mode != selected_mode:
-                        raise HomeAssistantError("The HVAC mode changed during the request")
             state = self._require_state(zone)
-            if state.target == target:
+            profile = self.zones[zone]
+            mode_order = profile["mode_cycle"]
+            if mode == "heat":
+                mode = state.mode if state.mode in HEAT_SOURCES else profile["default_heat"]
+            desired_mode = state.mode if mode is None else mode
+            if desired_mode not in mode_order:
+                raise HomeAssistantError("This HVAC selection is unavailable for the zone")
+            if state.mode not in mode_order:
+                raise HomeAssistantError("The current HVAC selection is outside the verified cycle")
+            fan_order = FAN_CYCLES_BY_MODE.get(desired_mode, ())
+            if fan is not None:
+                if not fan_order:
+                    raise HomeAssistantError("Fan selection is available in Off and Cool")
+                if fan not in fan_order:
+                    raise HomeAssistantError("This fan selection is unavailable in the requested HVAC mode")
+                if desired_mode == state.mode and state.selected_fan not in fan_order:
+                    raise HomeAssistantError("The current fan selection is outside the verified cycle")
+            if (
+                desired_mode == state.mode
+                and target in (None, state.target)
+                and fan in (None, state.selected_fan)
+            ):
                 return
-            await self._send(
-                zone, Operation.SETPOINT, target,
-                lambda current: current.mode == state.mode and current.target == state.target,
-            )
-            confirmed = await self._confirm(zone, lambda current: current.target, state.target, target)
-            if confirmed.mode != state.mode:
-                raise HomeAssistantError("The HVAC mode changed during the setpoint request")
+
+            try:
+                if self._coordinator.lin.hvac_ble_capable:
+                    sequence = await self._reserve_sequence(BRIDGE_SEQUENCE_RESERVATION)
+                    confirmed = await self._coordinator.async_hvac_via_bridge(zone, {
+                        "mode": desired_mode,
+                        "target": target if target is not None else -1,
+                        "fan": fan if fan is not None else -1,
+                        "baseline_mode": state.mode,
+                        "baseline_target": state.target,
+                        "baseline_fan": state.selected_fan,
+                        "sequence": sequence,
+                    })
+                    if confirmed:
+                        return
+                    current = self._require_state(zone)
+                    if (current.mode, current.target, current.selected_fan) != (
+                        state.mode, state.target, state.selected_fan,
+                    ):
+                        raise HomeAssistantError("PID37 changed before the Pi could take over")
+                    state = current
+
+                async with self._coordinator.async_hvac_command_session(
+                    f"hvac_zone_{zone}_setpoint",
+                ) as write:
+                    state = await self._cycle(
+                        write, zone, Operation.NEXT_MODE, state, mode_order,
+                        lambda current: current.mode, desired_mode,
+                    )
+                    if target is not None and state.target != target:
+                        state = await self._step(
+                            write, zone, Operation.SETPOINT, state, lambda current: current.target, target,
+                        )
+                    if fan is not None:
+                        if state.selected_fan not in fan_order:
+                            raise HomeAssistantError("The current fan selection is outside the verified cycle")
+                        await self._cycle(
+                            write, zone, Operation.NEXT_FAN, state, fan_order,
+                            lambda current: current.selected_fan, fan,
+                        )
+            except (BleakError, TimeoutError, OSError) as err:
+                raise HomeAssistantError("Precision Plex could not complete the HVAC BLE write") from err
+
+    async def async_set_mode(self, zone: int, desired: str | int) -> None:
+        await self.async_apply(zone, mode=desired)
+
+    async def async_set_fan(self, zone: int, desired: int) -> None:
+        await self.async_apply(zone, fan=desired)
+
+    async def async_set_temperature(self, zone: int, target: int, mode: str | int | None) -> None:
+        await self.async_apply(zone, mode=mode, target=target)
