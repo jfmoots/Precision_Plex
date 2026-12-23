@@ -2,6 +2,7 @@
 
 import asyncio
 import unittest
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -25,10 +26,12 @@ class HvacClimateTests(unittest.IsolatedAsyncioTestCase):
         }
         self.listeners = set()
         self.packets = []
+        self.sessions = 0
         self.coach = SimpleNamespace(
             address="00:00:00:00:00:01",
             profile=PROFILE,
-            lin=SimpleNamespace(snapshot=self.frames),
+            lin=SimpleNamespace(snapshot=self.frames, hvac_ble_capable=False),
+            async_hvac_command_session=self.command_session,
             async_write_command=AsyncMock(side_effect=self.write),
             async_add_listener=self.subscribe,
         )
@@ -37,6 +40,15 @@ class HvacClimateTests(unittest.IsolatedAsyncioTestCase):
             async_load=AsyncMock(return_value={"next_sequence": 255}),
             async_save=AsyncMock(),
         )
+
+    @asynccontextmanager
+    async def command_session(self, feedback_key):
+        self.sessions += 1
+        async def write(prepare):
+            await self.coach.async_write_command(
+                prepare, feedback_key=feedback_key, require_short_lived=True
+            )
+        yield write
 
     def subscribe(self, listener):
         self.listeners.add(listener)
@@ -154,3 +166,101 @@ class HvacClimateTests(unittest.IsolatedAsyncioTestCase):
             encode_hvac_command(1, Operation.SETPOINT, 73, 0x13),
             bytes.fromhex("55 1D 12 0B 00 00 00 00 01 00 49 13 00 00 00 14"),
         )
+
+    async def test_combined_request_applies_mode_temperature_and_fan_in_one_session(self):
+        self.update(hvac_zone_1_mode_raw=0x00, hvac_zone_1_fan_raw=0)
+        modes = iter((0x11, 0x12, 0x10, 0x20))
+
+        async def send(*args, **kwargs):
+            await self.write(*args, **kwargs)
+            _zone, operation, target, _sequence = self.packets[-1]
+            if operation == Operation.NEXT_MODE:
+                mode = next(modes)
+                self.update(hvac_zone_1_mode_raw=mode, hvac_zone_1_fan_raw=0x40 if mode == 0x20 else 0)
+            elif operation == Operation.SETPOINT:
+                self.update(hvac_zone_1_setpoint=target)
+            else:
+                value = 0x10 if self.frames["hvac_zone_1_fan_raw"] == 0x40 else 0x30
+                self.update(hvac_zone_1_fan_raw=value)
+
+        self.coach.async_write_command.side_effect = send
+        front = PrecisionPlexClimate(self.control, self.coach, 1)
+        with patch("custom_components.precision_plex.hvac.MODE_SETTLE_SECONDS", 0):
+            await front.async_set_hvac(hvac_mode=HVACMode.COOL, temperature_f=73, fan_mode="high")
+        self.assertEqual(self.sessions, 1)
+        self.assertEqual([p[1] for p in self.packets], [1, 1, 1, 1, 0, 2, 2])
+        self.assertEqual(front.hvac_mode, HVACMode.COOL)
+        self.assertEqual(front._target_temperature(), 73)
+        self.assertEqual(front.fan_mode, "high")
+        self.assertFalse(self.listeners)
+
+    async def test_empty_and_already_satisfied_requests_open_no_connection(self):
+        front = PrecisionPlexClimate(self.control, self.coach, 1)
+        with self.assertRaisesRegex(HomeAssistantError, "at least one"):
+            await front.async_set_hvac()
+        await front.async_set_hvac(hvac_mode=HVACMode.COOL, temperature_f=72, fan_mode="auto")
+        self.assertEqual(self.sessions, 0)
+        self.assertEqual(self.packets, [])
+
+    async def test_combined_request_validates_fan_before_any_mode_write(self):
+        front = PrecisionPlexClimate(self.control, self.coach, 1)
+        with self.assertRaisesRegex(HomeAssistantError, "unavailable"):
+            await front.async_set_hvac(hvac_mode=HVACMode.OFF, fan_mode="auto")
+        self.assertEqual(self.sessions, 0)
+        self.assertEqual(self.packets, [])
+
+    async def test_unexpected_feedback_aborts_remaining_steps(self):
+        async def send(*args, **kwargs):
+            await self.write(*args, **kwargs)
+            self.update(hvac_zone_1_setpoint=74)
+
+        self.coach.async_write_command.side_effect = send
+        with self.assertRaisesRegex(HomeAssistantError, "unexpected"):
+            await self.control.async_apply(1, target=73, fan=3)
+        self.assertEqual(len(self.packets), 1)
+        self.assertFalse(self.listeners)
+
+    async def test_bridge_confirmation_does_not_also_write_from_pi(self):
+        self.coach.lin.hvac_ble_capable = True
+        self.coach.async_hvac_via_bridge = AsyncMock(return_value=True)
+        await self.control.async_apply(1, target=73)
+        self.assertEqual(self.sessions, 0)
+        self.assertEqual(self.packets, [])
+        args = self.coach.async_hvac_via_bridge.call_args.args
+        self.assertEqual(args[0], 1)
+        self.assertEqual(args[1]["baseline_target"], 72)
+        self.assertEqual(args[1]["sequence"], 255)
+        self.assertEqual(self.control._sequence, 8)
+
+    async def test_explicit_bridge_zero_write_result_uses_pi_with_new_sequence(self):
+        self.coach.lin.hvac_ble_capable = True
+        self.coach.async_hvac_via_bridge = AsyncMock(return_value=False)
+
+        async def send(*args, **kwargs):
+            await self.write(*args, **kwargs)
+            self.update(hvac_zone_1_setpoint=73)
+
+        self.coach.async_write_command.side_effect = send
+        await self.control.async_apply(1, target=73)
+        self.assertEqual(self.sessions, 1)
+        self.assertEqual(self.packets, [(1, 0, 73, 8)])
+
+    async def test_unknown_bridge_outcome_never_falls_back_to_pi(self):
+        self.coach.lin.hvac_ble_capable = True
+        self.coach.async_hvac_via_bridge = AsyncMock(side_effect=HomeAssistantError("unknown outcome"))
+        with self.assertRaisesRegex(HomeAssistantError, "unknown outcome"):
+            await self.control.async_apply(1, target=73)
+        self.assertEqual(self.sessions, 0)
+        self.assertEqual(self.packets, [])
+
+    async def test_bridge_fallback_requires_unchanged_pid37_baseline(self):
+        self.coach.lin.hvac_ble_capable = True
+
+        async def refuse(*_args):
+            self.update(hvac_zone_1_setpoint=74)
+            return False
+
+        self.coach.async_hvac_via_bridge = AsyncMock(side_effect=refuse)
+        with self.assertRaisesRegex(HomeAssistantError, "changed before"):
+            await self.control.async_apply(1, target=73)
+        self.assertEqual(self.sessions, 0)

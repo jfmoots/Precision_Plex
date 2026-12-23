@@ -9,6 +9,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_registry import RegistryEntryDisabler
 
+from .climate import async_register_hvac_action
 from .const import DOMAIN, PLATFORMS
 from .coordinator import PrecisionPlexStateCoordinator
 
@@ -32,6 +33,12 @@ _NOISY_BLE_UNIQUE_ID_SUFFIXES = (
     "_ble_command_stream_interruptions",
     "_ble_command_stream_last_error",
 )
+
+
+async def async_setup(hass: HomeAssistant, _config: dict) -> bool:
+    """Register integration actions."""
+    async_register_hvac_action(hass)
+    return True
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

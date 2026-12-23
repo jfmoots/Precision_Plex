@@ -1,6 +1,15 @@
 # Changelog
 
-Latest published integration: **v5.5.26**, matching the manifest. For current behavior, use the [README](README.md) and [documentation index](docs/README.md). Entries below describe their release at the time; later releases supersede earlier behavior.
+Latest published integration: **v5.5.27**, matching the manifest. For current behavior, use the [README](README.md) and [documentation index](docs/README.md). Entries below describe their release at the time; later releases supersede earlier behavior.
+
+## v5.5.27 - Coordinated HVAC command sessions
+
+- Publishes the local `precision_plex.set_hvac` action for combined mode, Fahrenheit setpoint, and fan requests.
+- Holds one command-only Bluetooth session across all HVAC request steps and their PID37 confirmations.
+- Registers confirmation listeners before writes, aborts conflicting feedback, and waits 600 ms after mode changes for remembered setpoints.
+- Preserves optional bridge HVAC delegation with request correlation, bounded sequence reservation, and Pi fallback only after an explicit zero-write `not_sent` response. RC7 does not advertise the capability and continues using the Pi path.
+- Passes 73 simulated integration tests, including session lifetime, coordinated settings, and bridge response handling. Compatible bridge HVAC execution, cold power-loss, and additional physical command tests remain pending.
+- Includes the v5.5.26 slide feedback protection; no bridge firmware update is required.
 
 ## v5.5.26 - Slide encoder feedback recovery
 

@@ -1151,6 +1151,32 @@ class PrecisionPlexStateCoordinator:
                 timeout=GATT_TIMEOUT,
             )
 
+    async def async_hvac_via_bridge(self, zone: int, data: dict[str, int]) -> bool:
+        """Reserve Wireless TP access while the bridge runs the HVAC transaction."""
+        async with self._write_lock:
+            if self._stopped:
+                raise HomeAssistantError("Precision Plex coordinator is stopped")
+            await self._finish_ble_command()
+            if self._client is not None and self._client.is_connected:
+                raise HomeAssistantError("The HVAC command needs an idle Pi BLE monitor")
+            return await self.lin.async_hvac_ble_command(zone, data)
+
+    @asynccontextmanager
+    async def async_hvac_command_session(self, feedback_key: str):
+        """Keep one command-only client for a PID37-confirmed HVAC request."""
+        async with self._ble_command_session(feedback_key, require_short_lived=True):
+            client, control_char = await self._async_get_control_char(command_only=True)
+
+            async def write(prepare: Callable[[], bytes]) -> None:
+                if self._stopped or not client.is_connected:
+                    raise BleakError("Precision Plex HVAC connection closed")
+                await asyncio.wait_for(
+                    client.write_gatt_char(control_char, prepare(), response=True),
+                    timeout=GATT_TIMEOUT,
+                )
+
+            yield write
+
     async def async_write_command_sequence(
         self,
         payloads: list[bytes],
