@@ -1,6 +1,14 @@
 # Changelog
 
-Latest published integration: **v5.5.25**, matching the manifest. For current behavior, use the [README](README.md) and [documentation index](docs/README.md). Entries below describe their release at the time; later releases supersede earlier behavior.
+Latest published integration: **v5.5.26**, matching the manifest. For current behavior, use the [README](README.md) and [documentation index](docs/README.md). Entries below describe their release at the time; later releases supersede earlier behavior.
+
+## v5.5.26 - Slide encoder feedback recovery
+
+- Rejects travel for calibrated slides when encoder feedback is missing, while retaining Stop.
+- Preserves the last encoder position during missing feedback instead of estimating movement from elapsed command time.
+- Monitors encoder availability throughout commands, including short jogs, and stops the hold stream on feedback loss.
+- Documents initial encoder publication after telemetry-node restart; timing-only uncalibrated installations retain their existing behavior.
+- Passes 53 integration regression tests and stationary node-reboot/HA-reconnect checks. Physical movement and cold power-loss validation remain pending.
 
 ## v5.5.25 - Georgetown HVAC controls
 

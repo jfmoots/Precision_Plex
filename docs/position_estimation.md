@@ -8,7 +8,13 @@ For Bedroom, Sofa, and Wardrobe slides, the current integration supports:
 
 1. Signed counts from both ESPHome motor encoders after both signed endpoints have been calibrated.
 2. Legacy quadrature travel telemetry and its learned endpoints until signed calibration is complete.
-3. A time-based estimate when usable quadrature telemetry is unavailable.
+3. A time-based estimate on installations without a completed encoder calibration.
+
+Once a slide has a completed signed or legacy encoder calibration, missing feedback
+freezes its last position and blocks Open, Close, Set Position, and Jog commands.
+Stop remains available. Feedback loss during an active command signals the hold
+stream to stop. The initial three-second encoder movement check still applies;
+feedback availability is monitored throughout the command, including short jogs.
 
 The patio awning has its own timing and optional current-sense endpoint logic; see [smart awning control](SMART_AWNING_CONTROL.md). It does not use slide encoder calibration.
 
@@ -51,11 +57,28 @@ Travel-time Number entities set the fallback estimate. Defaults are:
 
 Timing is an estimate, not measured travel. A restored estimate does not establish a physical endpoint.
 
+## Encoder startup reporting
+
+Both rotary encoders on each slide telemetry node should explicitly configure:
+
+```yaml
+publish_initial_value: true
+restore_mode: RESTORE_DEFAULT_ZERO
+```
+
+This publishes the restored count while stationary after a node restart. Without
+initial publication, Home Assistant can receive no numeric value until the motor
+turns. Restoration falls back to zero if no saved count is available; startup
+publication alone cannot establish that a restored coordinate remains calibrated.
+
 ## Diagnostics
 
 Cover attributes identify the active source and calibration, including:
 
-- `position_source`: `quadrature` or `time`.
+- `position_source`: `quadrature`, `time`, or `quadrature_unavailable`.
+- `encoder_feedback_missing`: true when a calibrated slide lacks usable counts.
+- `motion_verification_reason`: includes `encoder_feedback_missing` for rejected
+  or interrupted commands and `no_quadrature_movement` for a failed start.
 - `quadrature_available` and `quadrature_calibrated`.
 - `quadrature_signed_calibrated`.
 - `quadrature_signed_retracted_counts` and `quadrature_signed_extended_counts`.

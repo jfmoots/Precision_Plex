@@ -1,1 +1,1 @@
-Precision Plex v5.5.25 - Georgetown HVAC controls
+Precision Plex v5.5.26 - Slide encoder feedback recovery

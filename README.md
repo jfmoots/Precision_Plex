@@ -5,12 +5,12 @@ systems.
 
 ## Current release
 
-**v5.5.25 - Georgetown HVAC controls**
+**v5.5.26 - Slide encoder feedback recovery**
 
-- Adds front and rear climate entities for the verified Georgetown GT5 34M5 profile.
-- Sends setpoint, mode, and fan changes over short-lived Bluetooth sessions and confirms the result using LIN PID 0x37. Touchscreen changes also update the climate entities.
-- Offers Off, Low, and High for the fan in Off mode, and Auto, Low, and High in Cool mode. Heat-source presets follow each zone's supported modes.
-- Battery-only mode transitions remain unverified.
+- Blocks Open, Close, Set Position, and Jog for calibrated slides when encoder feedback is missing; Stop remains available.
+- Retains the last encoder position during feedback loss instead of advancing a time estimate.
+- Monitors feedback availability throughout active slide commands and stops the hold stream if readings disappear.
+- Documents initial encoder publication after telemetry-node restart. Stationary restart and reconnect checks passed on the reference coach; physical movement and cold power-loss tests remain pending.
 
 See the [documentation index](docs/README.md) for setup, transport, HVAC, hardware, calibration, and protocol references. The [changelog](CHANGELOG.md) records released changes; supporting guides describe the current code.
 
@@ -50,8 +50,8 @@ nothing. An ambiguous result or safety refusal ends the request.
 
 Bridge firmware v0.6.7 adds the bedroom, sofa, and wardrobe slide actions. The
 same LIN preference and Bluetooth fallback apply when those actions are
-configured. Slide position continues to use quadrature where available and
-timed estimates otherwise.
+configured. Calibrated slides require encoder feedback for travel and preserve their last
+position if readings are missing. Uncalibrated timing-only slides retain timed estimates.
 
 With bridge firmware v0.6.8 and its native generator action configured, manual
 Start and Stop and the managed AutoStart and AutoStop actions also prefer LIN.

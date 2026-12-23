@@ -11,6 +11,7 @@ from typing import Any
 from homeassistant.components.cover import CoverDeviceClass, CoverEntity, CoverEntityFeature
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import Event, HomeAssistant, State, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import CONNECTION_BLUETOOTH
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_track_state_change_event
@@ -541,6 +542,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             "tracked_motion_direction": self._motion_direction,
             "estimated_position": round(self._estimated_position, 1),
             "position_source": self._position_source,
+            "encoder_feedback_missing": self._encoder_feedback_missing(),
             "open_full_seconds": self._out_full_seconds(),
             "close_full_seconds": self._in_full_seconds(),
             "hold_interval_seconds": HOLD_INTERVAL_SECONDS,
@@ -608,6 +610,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             await self._async_start_smart_awning_open()
             return
 
+        self._require_encoder_feedback()
         remaining_seconds = self._remaining_open_seconds()
         if remaining_seconds <= 0:
             self._estimated_position = 100.0
@@ -628,6 +631,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             await self._async_start_smart_awning_close()
             return
 
+        self._require_encoder_feedback()
         remaining_seconds = self._remaining_close_seconds()
         if remaining_seconds <= 0:
             self._estimated_position = 0.0
@@ -648,6 +652,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
         if target is None:
             return
 
+        self._require_encoder_feedback()
         target_position = float(max(0, min(100, target)))
         self._update_estimated_position()
 
@@ -1250,6 +1255,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
     ) -> None:
         """Start app-like hold stream for a direction."""
         async with self._command_lock:
+            self._require_encoder_feedback()
             await self._async_stop_hold_task()
 
             self._update_estimated_position()
@@ -1362,67 +1368,56 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
         stop_event: asyncio.Event,
         max_duration_seconds: float,
     ) -> None:
-        """Abort quadrature slide commands when no encoder movement is detected.
+        """Verify initial encoder progress and monitor feedback until stopped.
 
-        This is intentionally quadrature-only. Timing-only covers do not have a
-        reliable movement feedback signal, so they retain the legacy behavior of
-        running the hold stream for the configured duration.
+        Calibrated slides abort on missing feedback, including short jogs and
+        loss after successful startup. Uncalibrated timing-only covers retain
+        their existing behavior when no encoder telemetry is configured.
         """
         if not self._supports_pulse_telemetry():
             return
 
-        if max_duration_seconds < MOTION_VERIFICATION_SECONDS:
-            return
-
         start_counts = self._read_signed_motor_counts()
         start_total = self._read_quadrature_travel_total() if start_counts is None else None
-        if start_counts is None and start_total is None:
+        if start_counts is None and start_total is None and not self._requires_encoder_feedback():
             return
 
-        try:
-            await asyncio.wait_for(
-                stop_event.wait(),
-                timeout=MOTION_VERIFICATION_SECONDS,
-            )
-            return
-        except asyncio.TimeoutError:
-            pass
+        started = time.monotonic()
+        verified = max_duration_seconds < MOTION_VERIFICATION_SECONDS
+        while not stop_event.is_set():
+            current_counts = self._read_signed_motor_counts() if start_counts is not None else None
+            current_total = self._read_quadrature_travel_total() if start_counts is None else None
+            reason = None
+            if self._encoder_feedback_missing() or (
+                start_counts is not None and current_counts is None
+            ) or (start_counts is None and current_total is None):
+                reason = "encoder_feedback_missing"
+            elif not verified and time.monotonic() - started >= MOTION_VERIFICATION_SECONDS:
+                if start_counts is not None:
+                    delta = sum(abs(end - start) for start, end in zip(start_counts, current_counts)) / 2
+                else:
+                    delta = abs(current_total - start_total)
+                if delta < MOTION_VERIFICATION_MIN_DELTA_COUNTS:
+                    reason = "no_quadrature_movement"
+                else:
+                    verified = True
+                    self._motion_verification_failed = False
+                    self._motion_verification_reason = None
+                    self._motion_verification_failed_at = None
+                    self.async_write_ha_state()
 
-        if stop_event.is_set():
-            return
-
-        if start_counts is not None:
-            current_counts = self._read_signed_motor_counts()
-            if current_counts is None:
+            if reason is not None:
+                self._motion_verification_failed = True
+                self._motion_verification_reason = reason
+                self._motion_verification_failed_at = time.time()
+                _LOGGER.warning("Precision Plex %s command aborted: %s", self._plex_description.key, reason)
+                stop_event.set()
+                self.async_write_ha_state()
                 return
-            delta = sum(abs(end - start) for start, end in zip(start_counts, current_counts)) / 2
-        else:
-            current_total = self._read_quadrature_travel_total()
-            if current_total is None or start_total is None:
-                return
-            delta = abs(current_total - start_total)
-
-        if delta >= MOTION_VERIFICATION_MIN_DELTA_COUNTS:
-            self._motion_verification_failed = False
-            self._motion_verification_reason = None
-            self._motion_verification_failed_at = None
-            self.async_write_ha_state()
-            return
-
-        self._motion_verification_failed = True
-        self._motion_verification_reason = "no_quadrature_movement"
-        self._motion_verification_failed_at = time.time()
-
-        _LOGGER.info(
-            "Precision Plex %s command aborted: no quadrature movement detected "
-            "after %.1f seconds (delta=%.1f counts)",
-            self._plex_description.key,
-            MOTION_VERIFICATION_SECONDS,
-            delta,
-        )
-
-        stop_event.set()
-        self.async_write_ha_state()
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=0.25)
+            except asyncio.TimeoutError:
+                pass
 
     async def _async_stop_hold_task(self) -> None:
         """Signal any active hold stream to stop without letting it wedge HA."""
@@ -1594,6 +1589,12 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             self._clamp_position()
             return
 
+        if self._requires_encoder_feedback():
+            # Command time cannot prove movement when encoder feedback is lost.
+            self._position_source = "quadrature_unavailable"
+            self._last_position_update_at = now
+            return
+
         if self._motion_direction is None:
             self._pulse_settle_direction = None
             self._pulse_settle_until = None
@@ -1754,6 +1755,29 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
 
         return None
 
+
+    def _requires_encoder_feedback(self) -> bool:
+        """Keep calibrated slides in their encoder coordinate system."""
+        return self._supports_pulse_telemetry() and (
+            self._signed_calibration() is not None
+            or self._quadrature_extended_total is not None
+        )
+
+    def _encoder_feedback_missing(self) -> bool:
+        """Report missing feedback independently of the last command outcome."""
+        return self._requires_encoder_feedback() and self._read_quadrature_travel_total() is None
+
+    def _require_encoder_feedback(self) -> None:
+        """Reject travel before calculating duration or reporting movement."""
+        if not self._encoder_feedback_missing():
+            return
+        self._motion_verification_failed = True
+        self._motion_verification_reason = "encoder_feedback_missing"
+        self._motion_verification_failed_at = time.time()
+        self.async_write_ha_state()
+        raise HomeAssistantError(
+            f"{self._plex_description.name}: encoder feedback is missing; movement was not started"
+        )
 
     def _supports_pulse_telemetry(self) -> bool:
         """Return whether this cover has optional ESPHome pulse telemetry support."""
