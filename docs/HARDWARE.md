@@ -20,8 +20,6 @@ The reference smart-awning installation uses an ESP32 and ACS758 motor-current s
 
 Current sensing enables arm-lock and seated-endpoint detection. Thresholds and timing settings are exposed as integration Number entities. See [smart awning control](SMART_AWNING_CONTROL.md).
 
-## Optional slide encoders
+## Slide timing
 
-ESPHome nodes decode the two motors' quadrature feedback on the reference Lippert/Schwintek installation. GPIO assignments depend on the node configuration and board. See [smart slide telemetry](SMART_SLIDE_TELEMETRY.md) and [calibration](position_estimation.md).
-
-Keep factory controls and interlocks intact. Maintain line-of-sight during slide and awning movement, and use the equipment manufacturer's installation and operating instructions.
+Slides require no encoder nodes. See [position tracking](position_estimation.md).

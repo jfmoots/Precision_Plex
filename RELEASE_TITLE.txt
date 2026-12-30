@@ -1,1 +1,1 @@
-Precision Plex v5.5.27 - Coordinated HVAC sessions and slide feedback protection
+Precision Plex v5.5.28 - Timed slide controls

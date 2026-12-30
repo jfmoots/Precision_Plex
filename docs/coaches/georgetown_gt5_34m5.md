@@ -97,9 +97,9 @@ The following were absent from the captured Precision Plex app profile. This lis
 
 ## Current integration additions
 
-Beyond the captured vendor-app feature set, v5.5.25 includes front and rear
-climate entities, LIN HVAC and power telemetry, optional signed slide encoder
-position, and optional current-sense awning endpoints.
+Beyond the captured vendor-app feature set, v5.5.28 includes front and rear
+climate entities, LIN HVAC and power telemetry, timed slide
+position estimates, and optional current-sense awning endpoints.
 
 Front equipment supports Heat Pump, Furnace, and Auto Heat; rear Heat uses
 Heat Pump. [HVAC controls and validation](../hvac.md) separates released behavior,

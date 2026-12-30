@@ -82,8 +82,8 @@ The following items were checked and are not available in the Precision Plex mob
 
 These are limitations of the captured vendor-app profile, not the current
 integration scope. The integration now adds LIN power and HVAC telemetry,
-front/rear climate control, water-heater output-state feedback, optional slide
-encoders, and current-sense awning endpoints. It does not turn the tank-heater
+front/rear climate control, water-heater output-state feedback, timed slide
+position estimates, and current-sense awning endpoints. It does not turn the tank-heater
 telemetry into a control or provide native factory position telemetry.
 
 ## Coach-Specific Notes

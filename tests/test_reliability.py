@@ -324,21 +324,16 @@ class TestMotionCompletion(unittest.IsolatedAsyncioTestCase):
         )
         return plex
 
-    def make_cover(self, plex, counts):
+    def make_cover(self, plex):
         entity = object.__new__(cover.PrecisionPlexTimedCover)
         entity.__dict__.update(
             coordinator=plex,
             _plex_description=SimpleNamespace(key="sofa_slide", out_state_key="sofa_slide_out"),
             _lin_motion_key=lambda: "sofa_slide",
-            _read_quadrature_travel_total=Mock(side_effect=counts),
-            _async_verify_quadrature_motion=AsyncMock(),
             _update_estimated_position=Mock(),
-            _calibrate_quadrature_endpoint=Mock(return_value=True),
             _set_provisional_motion=Mock(),
             async_write_ha_state=Mock(),
             _estimated_position=42.0,
-            _signed_retracted_counts=None,
-            _signed_extended_counts=None,
         )
         return entity
 
@@ -349,29 +344,26 @@ class TestMotionCompletion(unittest.IsolatedAsyncioTestCase):
         plex = self.make_coordinator()
         plex.lin.has_command_feedback = Mock(return_value=False)
         plex._connect_and_subscribe = AsyncMock(side_effect=coordinator.BleakError("offline"))
-        entity = self.make_cover(plex, [4200])
+        entity = self.make_cover(plex)
         with patch.object(coordinator.asyncio, "sleep", new_callable=AsyncMock):
             await self.run_cover(entity)
         self.assertEqual(plex.hold_stream_interruption_count, 1)
-        entity._calibrate_quadrature_endpoint.assert_not_called()
         self.assertEqual(entity._estimated_position, 42.0)
 
-    async def test_successful_run_learns_moving_encoder(self):
+    async def test_completed_lin_run_sets_estimated_endpoint(self):
         plex = SimpleNamespace(async_write_hold_stream=AsyncMock(
             return_value=MotionResult(MotionEnd.DURATION_COMPLETE, "lin")
         ))
-        entity = self.make_cover(plex, [4200, 10000])
+        entity = self.make_cover(plex)
         await self.run_cover(entity)
-        entity._calibrate_quadrature_endpoint.assert_called_once_with(100.0, 10000)
         self.assertEqual(entity._estimated_position, 100.0)
 
-    async def test_finished_stream_with_stationary_encoder_does_not_learn(self):
+    async def test_stopped_bluetooth_run_preserves_partial_estimate(self):
         plex = SimpleNamespace(async_write_hold_stream=AsyncMock(
-            return_value=MotionResult(MotionEnd.DURATION_COMPLETE, "bluetooth")
+            return_value=MotionResult(MotionEnd.STOPPED, "bluetooth")
         ))
-        entity = self.make_cover(plex, [4200, 4200])
+        entity = self.make_cover(plex)
         await self.run_cover(entity)
-        entity._calibrate_quadrature_endpoint.assert_not_called()
         self.assertEqual(entity._estimated_position, 42.0)
 
     async def test_lin_uncertainty_never_falls_back_to_ble(self):

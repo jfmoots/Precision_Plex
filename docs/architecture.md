@@ -1,6 +1,6 @@
 # Architecture
 
-This guide describes the current v5.5.25 integration. The earlier persistent-Bluetooth design is part of the [release history](../CHANGELOG.md).
+This guide describes the current v5.5.28 integration. The earlier persistent-Bluetooth design is part of the [release history](../CHANGELOG.md).
 
 ## Transport model
 
@@ -38,7 +38,9 @@ LIN source freshness, command-path health, and raw diagnostics are separate. The
 
 ## Covers and climate
 
-Slides use signed two-motor encoder calibration when complete and available, legacy quadrature telemetry during migration, and timing estimates when telemetry is unavailable. See [position tracking](position_estimation.md).
+Slides use elapsed command time with independent extend and retract durations.
+
+See [position tracking](position_estimation.md).
 
 The smart patio awning combines controller motion feedback with optional motor-current endpoint detection. A retract timeout without a seat event produces unknown position and `awning_close_unconfirmed`. See [smart awning control](SMART_AWNING_CONTROL.md).
 

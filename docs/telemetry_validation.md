@@ -20,29 +20,9 @@ The integration performs frame-shape checks before decoding 02AA telemetry. Fram
 
 The 02BB notification stream carries state words used by the app-visible switches, covers, lights, and movement flags. High-frequency raw packet data is kept in Download diagnostics and optional diagnostic entities rather than ordinary operational entity attributes. A one-sample state change that returns to the previous stable value is counted and logged as a rejected transient; the returning stable frame still refreshes Bluetooth freshness.
 
-## Quadrature Slide Telemetry
+## Slides
 
-The current integration uses signed counts from both motors after two-endpoint calibration, with legacy ESPHome quadrature travel support during migration. See [position tracking](position_estimation.md).
-
-The integration validates telemetry availability before using it as the cover position source. If quadrature entities are missing or unavailable, the cover falls back to the existing timing model.
-
-Quadrature diagnostics include:
-
-- `quadrature_available`
-- `quadrature_travel_total`
-- `quadrature_full_travel`
-- `quadrature_sync_error`
-- `quadrature_last_delta`
-
-Tested full-travel values:
-
-| Slide | Full Travel Count | Observed Sync Error at Full Extension |
-| --- | ---: | ---: |
-| Bedroom | 21,727 | ~36-39 counts |
-| Sofa | 21,503 | ~24 counts |
-| Wardrobe | 13,873 | ~64-67 counts |
-
-The sync error value is a diagnostic difference between the two decoded motor positions. It is not currently used to block movement.
+[Timed estimates](position_estimation.md) track command duration. Controller feedback cannot verify motor travel.
 
 ## LIN freshness and command confirmation
 

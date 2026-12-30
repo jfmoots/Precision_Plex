@@ -10,11 +10,9 @@ from typing import Any
 
 from homeassistant.components.cover import CoverDeviceClass, CoverEntity, CoverEntityFeature
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import Event, HomeAssistant, State, callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.helpers.device_registry import CONNECTION_BLUETOOTH
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.restore_state import RestoreEntity
 
 from .const import (
@@ -39,13 +37,6 @@ from .const import (
 )
 from .coordinator import PrecisionPlexStateCoordinator
 from .motion import MotionEnd
-from .slide_encoder import (
-    MIN_ENCODER_TRAVEL,
-    MotorCounts,
-    SlideEncoderCalibration,
-    parse_motor_counts,
-)
-
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -55,79 +46,7 @@ AWNING_CURRENT_ZERO_THRESHOLD_AMPS = 1.0
 AWNING_CURRENT_ZERO_CONFIRM_SECONDS = 0.5
 AWNING_SMART_EXTRA_TIMEOUT_SECONDS = 5.0
 
-SLIDE_ENDPOINT_SNAP_PERCENT = 2.0
 AWNING_RESTORE_ENDPOINT_SNAP_PERCENT = 10.0
-
-# Quadrature-only motion verification: if a supported slide is commanded
-# but encoder travel does not change shortly after the hold stream begins,
-# abort the stream. This prevents spamming BLE commands when a downstream
-# interlock, such as ignition lockout, accepts commands but prevents motion.
-MOTION_VERIFICATION_SECONDS = 3.0
-MOTION_VERIFICATION_MIN_DELTA_COUNTS = MIN_ENCODER_TRAVEL
-
-SLIDE_PULSE_TELEMETRY: dict[str, dict[str, Any]] = {
-    "bed_slide": {
-        "default_full_travel_pulses": 21727.0,
-        "full_travel_setting_key": "bed_slide_full_travel_pulses",
-        "friendly_names": {
-            "travel_pulses": "Bed Slide Quadrature Travel",
-            "sync_error": "Bed Slide Quadrature Sync Error",
-            "moving": "Bed Slide Moving",
-        },
-        "entity_candidates": {
-            "travel_pulses": (
-                "sensor.bed_slide_quadrature_travel",
-                "sensor.lippert_bed_slide_controller_bed_slide_quadrature_travel",
-            ),
-            "sync_error": (
-                "sensor.bed_slide_quadrature_sync_error",
-                "sensor.lippert_bed_slide_controller_bed_slide_quadrature_sync_error",
-            ),
-            "moving": ("binary_sensor.bed_slide_moving",),
-        },
-    },
-    "sofa_slide": {
-        "default_full_travel_pulses": 21503.0,
-        "full_travel_setting_key": "sofa_slide_full_travel_pulses",
-        "friendly_names": {
-            "travel_pulses": "Sofa Slide Quadrature Travel",
-            "sync_error": "Sofa Slide Quadrature Sync Error",
-            "moving": "Sofa Slide Moving",
-        },
-        "entity_candidates": {
-            "travel_pulses": (
-                "sensor.sofa_slide_quadrature_travel",
-                "sensor.lippert_sofa_slide_controller_sofa_slide_quadrature_travel",
-            ),
-            "sync_error": (
-                "sensor.sofa_slide_quadrature_sync_error",
-                "sensor.lippert_sofa_slide_controller_sofa_slide_quadrature_sync_error",
-            ),
-            "moving": ("binary_sensor.sofa_slide_moving",),
-        },
-    },
-    "wardrobe_slide": {
-        "default_full_travel_pulses": 13873.0,
-        "full_travel_setting_key": "wardrobe_slide_full_travel_pulses",
-        "friendly_names": {
-            "travel_pulses": "Wardrobe Slide Quadrature Travel",
-            "sync_error": "Wardrobe Slide Quadrature Sync Error",
-            "moving": "Wardrobe Slide Moving",
-        },
-        "entity_candidates": {
-            "travel_pulses": (
-                "sensor.wardrobe_slide_quadrature_travel",
-                "sensor.lippert_wardrobe_slide_controller_wardrobe_slide_quadrature_travel",
-            ),
-            "sync_error": (
-                "sensor.wardrobe_slide_quadrature_sync_error",
-                "sensor.lippert_wardrobe_slide_controller_wardrobe_slide_quadrature_sync_error",
-            ),
-            "moving": ("binary_sensor.wardrobe_slide_moving",),
-        },
-    },
-}
-
 
 
 @dataclass(frozen=True)
@@ -263,7 +182,6 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             self._attr_device_class = CoverDeviceClass.AWNING
         self._remove_listener = None
         self._remove_awning_endpoint_listener = None
-        self._remove_motor_listener = None
         self._command_lock = asyncio.Lock()
         self._hold_task: asyncio.Task | None = None
         self._stop_event: asyncio.Event | None = None
@@ -273,20 +191,6 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
         self._position_source = "time"
         self._awning_close_unconfirmed = False
         self._awning_retract_confirmed_at: float | None = None
-        self._last_quadrature_total: float | None = None
-        self._last_quadrature_delta: float | None = None
-        self._last_quadrature_sync_error: float | None = None
-        self._quadrature_available = False
-        self._quadrature_retracted_total = 0.0
-        self._quadrature_extended_total: float | None = None
-        self._signed_retracted_counts: MotorCounts | None = None
-        self._signed_extended_counts: MotorCounts | None = None
-        self._motor_entity_ids: dict[str, str] = {}
-        # When the controller state bit drops, the ESPHome sensor update can lag
-        # by a second or two. Keep applying pulse deltas briefly after motion
-        # stops so the final encoder pulses are not missed.
-        self._pulse_settle_direction: str | None = None
-        self._pulse_settle_until: float | None = None
         self._motion_direction: str | None = None
         self._motion_started_at: float | None = None
         self._last_position_update_at: float | None = None
@@ -297,10 +201,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
         # after an HA restart.  Do not let an old "out" bit advance the
         # time-based awning estimate until the controller has first reported
         # both directions idle.  Explicit HA commands arm tracking immediately.
-        self._startup_motion_ready = not self._is_awning()
-        self._motion_verification_failed = False
-        self._motion_verification_reason: str | None = None
-        self._motion_verification_failed_at: float | None = None
+        self._startup_motion_ready = False
 
         if not hasattr(self.coordinator, "cover_entities"):
             self.coordinator.cover_entities = {}
@@ -313,7 +214,6 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
         self._remove_listener = self.coordinator.async_add_listener(
             self._handle_coordinator_update
         )
-        self._subscribe_signed_motor_counts()
         if self._is_awning():
             self._remove_awning_endpoint_listener = self.hass.bus.async_listen(
                 "state_changed", self._handle_awning_endpoint_event
@@ -325,34 +225,6 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
         last_state = await self.async_get_last_state()
         if last_state is None:
             return
-
-        if self._supports_pulse_telemetry():
-            self._signed_retracted_counts = parse_motor_counts(
-                last_state.attributes.get("quadrature_signed_retracted_counts")
-            )
-            self._signed_extended_counts = parse_motor_counts(
-                last_state.attributes.get("quadrature_signed_extended_counts")
-            )
-            try:
-                self._quadrature_retracted_total = float(
-                    last_state.attributes.get("quadrature_retracted_total", 0.0)
-                )
-            except (TypeError, ValueError):
-                self._quadrature_retracted_total = 0.0
-
-            restored_extended_total = last_state.attributes.get(
-                "quadrature_extended_total"
-            )
-            if restored_extended_total is not None:
-                try:
-                    restored_extended_total = float(restored_extended_total)
-                except (TypeError, ValueError):
-                    restored_extended_total = None
-            if (
-                restored_extended_total is not None
-                and restored_extended_total > self._quadrature_retracted_total
-            ):
-                self._quadrature_extended_total = restored_extended_total
 
         restored_source = last_state.attributes.get("position_source")
         if self._is_awning():
@@ -414,9 +286,6 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
     async def async_will_remove_from_hass(self) -> None:
         """Stop stream and unsubscribe."""
         await self._async_stop_hold_task()
-        if self._remove_motor_listener is not None:
-            self._remove_motor_listener()
-            self._remove_motor_listener = None
         if self._remove_listener is not None:
             self._remove_listener()
             self._remove_listener = None
@@ -426,26 +295,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
 
     @callback
     def _handle_coordinator_update(self) -> None:
-        """Update motion and attach any newly discovered motor sensors."""
-        self._subscribe_signed_motor_counts()
         self._sync_motion_from_state()
-        self.async_write_ha_state()
-
-    @callback
-    def _subscribe_signed_motor_counts(self) -> None:
-        """Refresh calibrated position on raw motor updates as well as LIN events."""
-        if self._remove_motor_listener is not None or self._signed_calibration() is None:
-            return
-        for key in ("motor_1", "motor_2"):
-            self._find_telemetry_state(key)
-        if len(self._motor_entity_ids) == 2:
-            self._remove_motor_listener = async_track_state_change_event(
-                self.hass, list(self._motor_entity_ids.values()), self._handle_signed_motor_update
-            )
-
-    @callback
-    def _handle_signed_motor_update(self, _event: Event) -> None:
-        """Refresh the position when an ESPHome motor encoder changes."""
         self.async_write_ha_state()
 
     @callback
@@ -542,18 +392,10 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             "tracked_motion_direction": self._motion_direction,
             "estimated_position": round(self._estimated_position, 1),
             "position_source": self._position_source,
-            "encoder_feedback_missing": self._encoder_feedback_missing(),
             "open_full_seconds": self._out_full_seconds(),
             "close_full_seconds": self._in_full_seconds(),
             "hold_interval_seconds": HOLD_INTERVAL_SECONDS,
             "jog_seconds": self._jog_seconds(),
-            "motion_verification_failed": self._motion_verification_failed,
-            "motion_verification_reason": self._motion_verification_reason,
-            "motion_verification_failed_age_seconds": (
-                round(time.time() - self._motion_verification_failed_at, 1)
-                if self._motion_verification_failed_at is not None
-                else None
-            ),
             "native_cover_entity": False,
             "legacy_cover_entity": True,
             "replacement_entity": f"{self._plex_description.name}",
@@ -570,38 +412,8 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
                     ),
                 }
             )
-        if self._supports_pulse_telemetry():
-            signed_calibration = self._signed_calibration()
-            quadrature_travel_total = self._read_quadrature_travel_total()
-            quadrature_sync_error = self._read_quadrature_sync_error()
-            attrs.update(
-                {
-                    "quadrature_available": quadrature_travel_total is not None,
-                    "quadrature_travel_total": quadrature_travel_total,
-                    "quadrature_last_delta": (
-                        round(self._last_quadrature_delta, 1)
-                        if self._last_quadrature_delta is not None
-                        else None
-                    ),
-                    "quadrature_calibrated": (
-                        signed_calibration is not None
-                        or self._quadrature_extended_total is not None
-                    ),
-                    "quadrature_signed_calibrated": signed_calibration is not None,
-                    "quadrature_signed_retracted_counts": self._signed_retracted_counts,
-                    "quadrature_signed_extended_counts": self._signed_extended_counts,
-                    "quadrature_retracted_total": round(
-                        self._quadrature_retracted_total, 1
-                    ),
-                    "quadrature_extended_total": (
-                        round(self._quadrature_extended_total, 1)
-                        if self._quadrature_extended_total is not None
-                        else None
-                    ),
-                    "quadrature_full_travel": self._quadrature_full_travel(),
-                    "quadrature_sync_error": quadrature_sync_error,
-                }
-            )
+        else:
+            attrs["slide_control_method"] = "Timed"
         return attrs
 
     async def async_open_cover(self, **kwargs: Any) -> None:
@@ -610,7 +422,6 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             await self._async_start_smart_awning_open()
             return
 
-        self._require_encoder_feedback()
         remaining_seconds = self._remaining_open_seconds()
         if remaining_seconds <= 0:
             self._estimated_position = 100.0
@@ -631,7 +442,6 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             await self._async_start_smart_awning_close()
             return
 
-        self._require_encoder_feedback()
         remaining_seconds = self._remaining_close_seconds()
         if remaining_seconds <= 0:
             self._estimated_position = 0.0
@@ -652,7 +462,6 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
         if target is None:
             return
 
-        self._require_encoder_feedback()
         target_position = float(max(0, min(100, target)))
         self._update_estimated_position()
 
@@ -685,7 +494,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
                 release_payload=self._plex_description.out_release_payload,
                 hold_payload=self._plex_description.out_hold_payload,
                 max_duration_seconds=seconds,
-                target_endpoint=100.0 if target_position >= 99.0 else None,
+                target_endpoint=target_position if not self._is_awning() else (100.0 if target_position >= 99.0 else None),
             )
         else:
             seconds = (abs(delta) / 100.0) * self._in_full_seconds()
@@ -694,7 +503,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
                 release_payload=self._plex_description.in_release_payload,
                 hold_payload=self._plex_description.in_hold_payload,
                 max_duration_seconds=seconds,
-                target_endpoint=0.0 if target_position <= 1.0 else None,
+                target_endpoint=target_position if not self._is_awning() else (0.0 if target_position <= 1.0 else None),
             )
 
 
@@ -719,91 +528,18 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             raise ValueError(f"Unsupported Precision Plex jog direction: {direction}")
 
     async def async_reset_estimated_position(self, position: float) -> None:
-        """Calibrate a quadrature endpoint or reset a timed estimate."""
+        """Reset the timed position estimate."""
         async with self._command_lock:
             await self._async_stop_hold_task()
             self._motion_direction = None
             self._motion_started_at = None
             self._last_position_update_at = None
             self._active_direction = None
-            self._pulse_settle_direction = None
-            self._pulse_settle_until = None
             target_position = max(0.0, min(100.0, float(position)))
-            current_total = self._read_quadrature_travel_total()
-            motor_counts = self._read_signed_motor_counts()
-
-            if motor_counts is not None:
-                if not self._learn_signed_endpoint(target_position, motor_counts):
-                    return
-                self._subscribe_signed_motor_counts()
-                current_total = self._read_quadrature_travel_total()
-            elif self._supports_pulse_telemetry() and current_total is not None:
-                if not self._calibrate_quadrature_endpoint(
-                    target_position, current_total
-                ):
-                    return
-
             self._estimated_position = target_position
-            self._last_quadrature_total = current_total
-            self._last_quadrature_delta = None
             self._awning_close_unconfirmed = False
-            self._position_source = (
-                "quadrature_calibrated" if current_total is not None else "time"
-            )
+            self._position_source = "time"
             self.async_write_ha_state()
-
-    def _learn_signed_endpoint(self, position: float, counts: MotorCounts) -> bool:
-        """Save a physically confirmed endpoint without guessing motor polarity."""
-        retracted = counts if position <= 1.0 else self._signed_retracted_counts
-        extended = counts if position >= 99.0 else self._signed_extended_counts
-        if (
-            retracted is not None
-            and extended is not None
-            and not SlideEncoderCalibration(retracted, extended).valid
-        ):
-            _LOGGER.warning(
-                "Precision Plex %s signed encoder calibration requires movement at both motors",
-                self._plex_description.key,
-            )
-            return False
-        self._signed_retracted_counts = retracted
-        self._signed_extended_counts = extended
-        return True
-
-    def _calibrate_quadrature_endpoint(
-        self, target_position: float, current_total: float
-    ) -> bool:
-        """Learn a slide endpoint from the current quadrature travel count."""
-        if target_position >= 99.0:
-            if current_total <= self._quadrature_retracted_total:
-                _LOGGER.warning(
-                    "Precision Plex %s could not calibrate extended endpoint: "
-                    "current %.1f is not above retracted %.1f",
-                    self._plex_description.key,
-                    current_total,
-                    self._quadrature_retracted_total,
-                )
-                return False
-            self._quadrature_extended_total = current_total
-            _LOGGER.info(
-                "Precision Plex %s calibrated extended endpoint to %.1f counts",
-                self._plex_description.key,
-                current_total,
-            )
-        elif target_position <= 1.0:
-            self._quadrature_retracted_total = current_total
-            if (
-                self._quadrature_extended_total is not None
-                and self._quadrature_extended_total
-                <= self._quadrature_retracted_total
-            ):
-                self._quadrature_extended_total = None
-            _LOGGER.info(
-                "Precision Plex %s calibrated retracted endpoint to %.1f counts",
-                self._plex_description.key,
-                current_total,
-            )
-        return True
 
     async def async_stop_cover(self, **kwargs: Any) -> None:
         """Stop cover movement."""
@@ -1255,7 +991,6 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
     ) -> None:
         """Start app-like hold stream for a direction."""
         async with self._command_lock:
-            self._require_encoder_feedback()
             await self._async_stop_hold_task()
 
             self._update_estimated_position()
@@ -1287,18 +1022,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
     ) -> None:
         """Run hold stream and clean up when complete."""
         completed = False
-        verification_task: asyncio.Task | None = None
-        start_total = None
         try:
-            if target_endpoint is not None:
-                start_total = self._read_quadrature_travel_total()
-            verification_task = asyncio.create_task(
-                self._async_verify_quadrature_motion(
-                    stop_event=stop_event,
-                    max_duration_seconds=max_duration_seconds,
-                )
-            )
-
             lin_motion_key = self._lin_motion_key()
             result = await self.coordinator.async_write_hold_stream(
                 release_payload=release_payload,
@@ -1322,37 +1046,10 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
                 err,
             )
         finally:
-            if verification_task is not None and not verification_task.done():
-                verification_task.cancel()
-                try:
-                    await verification_task
-                except asyncio.CancelledError:
-                    pass
-                except Exception as err:
-                    _LOGGER.debug(
-                        "Precision Plex %s motion verification task ended safely: %r",
-                        self._plex_description.key,
-                        err,
-                    )
-
             self._update_estimated_position()
-
-            # Keep the signed endpoints set by the operator. Legacy encoders
-            # retain the existing endpoint learning after a completed full hold.
-            if completed and target_endpoint is not None and self._signed_calibration() is None:
-                current_total = self._read_quadrature_travel_total()
-                if start_total is None and current_total is None:
-                    self._estimated_position = target_endpoint
-                elif (
-                    start_total is not None
-                    and current_total is not None
-                    and abs(current_total - start_total) >= MOTION_VERIFICATION_MIN_DELTA_COUNTS
-                ):
-                    if self._calibrate_quadrature_endpoint(target_endpoint, current_total):
-                        self._last_quadrature_total = current_total
-                        self._last_quadrature_delta = None
-                        self._position_source = "quadrature_calibrated"
-                    self._estimated_position = target_endpoint
+            # Acknowledgement and release latency must not inflate timed targets.
+            if completed and target_endpoint is not None:
+                self._estimated_position = target_endpoint
 
             self._motion_direction = None
             self._set_provisional_motion(None)
@@ -1362,62 +1059,6 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             self._hold_task = None
             self._stop_event = None
             self.async_write_ha_state()
-
-    async def _async_verify_quadrature_motion(
-        self,
-        stop_event: asyncio.Event,
-        max_duration_seconds: float,
-    ) -> None:
-        """Verify initial encoder progress and monitor feedback until stopped.
-
-        Calibrated slides abort on missing feedback, including short jogs and
-        loss after successful startup. Uncalibrated timing-only covers retain
-        their existing behavior when no encoder telemetry is configured.
-        """
-        if not self._supports_pulse_telemetry():
-            return
-
-        start_counts = self._read_signed_motor_counts()
-        start_total = self._read_quadrature_travel_total() if start_counts is None else None
-        if start_counts is None and start_total is None and not self._requires_encoder_feedback():
-            return
-
-        started = time.monotonic()
-        verified = max_duration_seconds < MOTION_VERIFICATION_SECONDS
-        while not stop_event.is_set():
-            current_counts = self._read_signed_motor_counts() if start_counts is not None else None
-            current_total = self._read_quadrature_travel_total() if start_counts is None else None
-            reason = None
-            if self._encoder_feedback_missing() or (
-                start_counts is not None and current_counts is None
-            ) or (start_counts is None and current_total is None):
-                reason = "encoder_feedback_missing"
-            elif not verified and time.monotonic() - started >= MOTION_VERIFICATION_SECONDS:
-                if start_counts is not None:
-                    delta = sum(abs(end - start) for start, end in zip(start_counts, current_counts)) / 2
-                else:
-                    delta = abs(current_total - start_total)
-                if delta < MOTION_VERIFICATION_MIN_DELTA_COUNTS:
-                    reason = "no_quadrature_movement"
-                else:
-                    verified = True
-                    self._motion_verification_failed = False
-                    self._motion_verification_reason = None
-                    self._motion_verification_failed_at = None
-                    self.async_write_ha_state()
-
-            if reason is not None:
-                self._motion_verification_failed = True
-                self._motion_verification_reason = reason
-                self._motion_verification_failed_at = time.time()
-                _LOGGER.warning("Precision Plex %s command aborted: %s", self._plex_description.key, reason)
-                stop_event.set()
-                self.async_write_ha_state()
-                return
-            try:
-                await asyncio.wait_for(stop_event.wait(), timeout=0.25)
-            except asyncio.TimeoutError:
-                pass
 
     async def _async_stop_hold_task(self) -> None:
         """Signal any active hold stream to stop without letting it wedge HA."""
@@ -1529,11 +1170,11 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             if controller_direction is None and self.available:
                 self._startup_motion_ready = True
                 _LOGGER.debug(
-                    "Precision Plex awning startup motion guard armed after idle telemetry"
+                    "Precision Plex cover startup motion guard armed after idle telemetry"
                 )
             elif controller_direction is not None:
                 _LOGGER.debug(
-                    "Precision Plex awning ignored startup %s motion bit until idle telemetry",
+                    "Precision Plex cover ignored startup %s motion bit until idle telemetry",
                     controller_direction,
                 )
             return
@@ -1546,9 +1187,6 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
         self._update_estimated_position()
 
         if controller_direction is None:
-            if self._motion_direction is not None and self._supports_pulse_telemetry():
-                self._pulse_settle_direction = self._motion_direction
-                self._pulse_settle_until = time.monotonic() + 2.5
             self._motion_direction = None
             self._motion_started_at = None
             self._last_position_update_at = None
@@ -1563,41 +1201,14 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
         self._synthetic_endpoint_hold = None
         self._startup_motion_ready = True
         self._motion_direction = direction
-        self._pulse_settle_direction = None
-        self._pulse_settle_until = None
         self._motion_started_at = now
         self._last_position_update_at = now
-        self._last_quadrature_total = self._read_quadrature_travel_total()
-        self._last_quadrature_delta = None
 
     def _update_estimated_position(self) -> None:
-        """Update estimated position using quadrature telemetry when available.
-
-        The original time-based estimator remains the fallback. For supported
-        slides, an optional ESPHome telemetry node publishes absolute
-        Schwintek/SlimRack quadrature travel counts. When that telemetry is
-        present, use the absolute travel count directly so startup, opening, and
-        closing all report the same position source and position math.
-        """
+        """Integrate command time using the directional travel setting."""
         now = time.monotonic()
 
-        # Quadrature travel is an absolute position count. If it is available,
-        # use it immediately, even when the slide is not currently moving. This
-        # lets HA restarts restore the live encoder position without waiting for
-        # the first motion event.
-        if self._update_position_from_quadrature():
-            self._clamp_position()
-            return
-
-        if self._requires_encoder_feedback():
-            # Command time cannot prove movement when encoder feedback is lost.
-            self._position_source = "quadrature_unavailable"
-            self._last_position_update_at = now
-            return
-
         if self._motion_direction is None:
-            self._pulse_settle_direction = None
-            self._pulse_settle_until = None
             return
 
         if self._last_position_update_at is None:
@@ -1620,46 +1231,6 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             ) * 100.0
 
         self._clamp_position()
-
-    def _update_position_from_quadrature(self) -> bool:
-        """Update position from optional ESPHome quadrature telemetry."""
-        if not self._supports_pulse_telemetry():
-            self._quadrature_available = False
-            return False
-
-        current_total = self._read_quadrature_travel_total()
-        if current_total is None:
-            self._quadrature_available = False
-            return False
-
-        full_travel = self._quadrature_full_travel()
-        if full_travel <= 0:
-            self._quadrature_available = False
-            return False
-
-        self._quadrature_available = True
-        self._last_quadrature_sync_error = self._read_quadrature_sync_error()
-
-        if self._last_quadrature_total is not None:
-            self._last_quadrature_delta = current_total - self._last_quadrature_total
-            if abs(self._last_quadrature_delta) >= MOTION_VERIFICATION_MIN_DELTA_COUNTS:
-                self._motion_verification_failed = False
-                self._motion_verification_reason = None
-                self._motion_verification_failed_at = None
-        else:
-            self._last_quadrature_delta = None
-
-        self._last_quadrature_total = current_total
-        position_total = current_total
-        if self._signed_calibration() is None:
-            position_total -= self._quadrature_retracted_total
-        self._estimated_position = max(
-            0.0,
-            min(100.0, (position_total / full_travel) * 100.0),
-        )
-        self._position_source = "quadrature"
-        return True
-
 
     def _lin_motion_key(self) -> str | None:
         """Return the bridge motion key for a LIN-capable cover."""
@@ -1756,192 +1327,6 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
         return None
 
 
-    def _requires_encoder_feedback(self) -> bool:
-        """Keep calibrated slides in their encoder coordinate system."""
-        return self._supports_pulse_telemetry() and (
-            self._signed_calibration() is not None
-            or self._quadrature_extended_total is not None
-        )
-
-    def _encoder_feedback_missing(self) -> bool:
-        """Report missing feedback independently of the last command outcome."""
-        return self._requires_encoder_feedback() and self._read_quadrature_travel_total() is None
-
-    def _require_encoder_feedback(self) -> None:
-        """Reject travel before calculating duration or reporting movement."""
-        if not self._encoder_feedback_missing():
-            return
-        self._motion_verification_failed = True
-        self._motion_verification_reason = "encoder_feedback_missing"
-        self._motion_verification_failed_at = time.time()
-        self.async_write_ha_state()
-        raise HomeAssistantError(
-            f"{self._plex_description.name}: encoder feedback is missing; movement was not started"
-        )
-
-    def _supports_pulse_telemetry(self) -> bool:
-        """Return whether this cover has optional ESPHome pulse telemetry support."""
-        return self._plex_description.key in SLIDE_PULSE_TELEMETRY
-
-    def _telemetry_config(self) -> dict[str, Any] | None:
-        """Return optional telemetry configuration for this cover."""
-        return SLIDE_PULSE_TELEMETRY.get(self._plex_description.key)
-
-    def _read_quadrature_travel_total(self) -> float | None:
-        """Return cumulative slide travel pulses from ESPHome, if present."""
-        if not self._supports_pulse_telemetry():
-            return None
-        calibration = self._signed_calibration()
-        if calibration is not None:
-            counts = self._read_signed_motor_counts()
-            return sum(calibration.travel(counts)) / 2 if counts is not None else None
-        return self._read_float_state("travel_pulses")
-
-    def _read_quadrature_sync_error(self) -> float | None:
-        """Return slide motor sync error from ESPHome, if present."""
-        if not self._supports_pulse_telemetry():
-            return None
-        calibration = self._signed_calibration()
-        if calibration is not None:
-            counts = self._read_signed_motor_counts()
-            if counts is None:
-                return None
-            first, second = calibration.travel(counts)
-            return abs(first - second)
-        return self._read_float_state("sync_error")
-
-    def _signed_calibration(self) -> SlideEncoderCalibration | None:
-        """Return a complete, usable signed encoder calibration."""
-        if self._signed_retracted_counts is None or self._signed_extended_counts is None:
-            return None
-        calibration = SlideEncoderCalibration(
-            self._signed_retracted_counts, self._signed_extended_counts
-        )
-        return calibration if calibration.valid else None
-
-    def _read_signed_motor_counts(self) -> MotorCounts | None:
-        """Read the two raw ESPHome encoder entities, without absolute values."""
-        if not self._supports_pulse_telemetry() or self.hass is None:
-            return None
-        return parse_motor_counts(
-            tuple(self._read_float_state(key) for key in ("motor_1", "motor_2"))
-        )
-
-    def _read_float_state(self, telemetry_key: str) -> float | None:
-        """Read a numeric Home Assistant state by candidate entity IDs or friendly name."""
-        state = self._find_telemetry_state(telemetry_key)
-        if state is None:
-            return None
-        try:
-            return float(state.state)
-        except (TypeError, ValueError):
-            return None
-
-    def _find_telemetry_state(self, telemetry_key: str) -> State | None:
-        """Find an optional ESPHome telemetry entity for this cover.
-
-        ESPHome entity IDs are affected by the device name, area, and HA's entity
-        registry naming rules. The telemetry boxes therefore commonly create IDs
-        such as:
-
-            sensor.basement_lippert_wardrobe_slide_controller_wardrobe_slide_travel_pulses
-
-        instead of the shorter candidate IDs. Prefer exact candidates first, then
-        fall back to friendly-name and entity-id suffix matching.
-        """
-        if self.hass is None:
-            return None
-
-        config = self._telemetry_config()
-        if config is None:
-            return None
-
-        invalid_states = ("unknown", "unavailable")
-
-        entity_candidates = config.get("entity_candidates", {})
-        for entity_id in entity_candidates.get(telemetry_key, ()):
-            state = self.hass.states.get(entity_id)
-            if state is not None and state.state not in invalid_states:
-                return state
-
-        friendly_names = config.get("friendly_names", {})
-        friendly_name = friendly_names.get(telemetry_key)
-        if telemetry_key in ("motor_1", "motor_2"):
-            cached_id = self._motor_entity_ids.get(telemetry_key)
-            if cached_id is not None:
-                state = self.hass.states.get(cached_id)
-                if state is not None:
-                    return None if state.state in invalid_states else state
-            slide_name = friendly_names["travel_pulses"].removesuffix(" Quadrature Travel")
-            motor = telemetry_key.removeprefix("motor_")
-            friendly_name = f"{slide_name} Motor {motor} Quadrature"
-            suffix = friendly_name.lower().replace(" ", "_")
-            for state in self.hass.states.async_all("sensor"):
-                actual_name = str(state.attributes.get("friendly_name", ""))
-                if state.entity_id.endswith(suffix) or actual_name.endswith(friendly_name):
-                    self._motor_entity_ids[telemetry_key] = state.entity_id
-                    return None if state.state in invalid_states else state
-            return None
-        if friendly_name is None:
-            return None
-
-        # Friendly-name match, including HA/ESPHome generated prefixes like
-        # "Lippert Wardrobe Slide Controller Wardrobe Slide Travel Pulses".
-        for state in self.hass.states.async_all():
-            if state.state in invalid_states:
-                continue
-            current_friendly_name = str(state.attributes.get("friendly_name", ""))
-            if (
-                current_friendly_name == friendly_name
-                or current_friendly_name.endswith(friendly_name)
-            ):
-                return state
-
-        # Entity-id suffix match. This handles area/device-prefixed ESPHome IDs.
-        suffix = friendly_name.lower().replace(" ", "_")
-        for state in self.hass.states.async_all():
-            if state.state in invalid_states:
-                continue
-            if state.entity_id.endswith(suffix):
-                return state
-
-        # Last-resort contains match scoped to the slide key and telemetry key.
-        slide_key = self._plex_description.key
-        key_suffix = telemetry_key.lower()
-        for state in self.hass.states.async_all():
-            if state.state in invalid_states:
-                continue
-            entity_id = state.entity_id.lower()
-            if slide_key in entity_id and key_suffix in entity_id:
-                return state
-
-        return None
-
-    def _quadrature_full_travel(self) -> float:
-        """Return configured full-travel pulse count for this slide."""
-        calibration = self._signed_calibration()
-        if calibration is not None:
-            return calibration.full_travel
-        if self._quadrature_extended_total is not None:
-            calibrated_span = (
-                self._quadrature_extended_total - self._quadrature_retracted_total
-            )
-            if calibrated_span > 0:
-                return calibrated_span
-
-        config = self._telemetry_config() or {}
-        setting_key = config.get("full_travel_setting_key")
-        default_full_travel = float(config.get("default_full_travel_pulses", 1.0))
-        if setting_key is None:
-            return default_full_travel
-        return float(
-            getattr(self.coordinator, "runtime_settings", {}).get(
-                setting_key,
-                default_full_travel,
-            )
-        )
-
-
     def _out_full_seconds(self) -> float:
         """Return current configured full open/extend travel time."""
         return float(
@@ -1988,20 +1373,8 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
         )
 
     def _clamp_position(self) -> None:
-        """Clamp estimated position and snap pulse telemetry near endpoints."""
+        """Keep the estimate within the cover range."""
         self._estimated_position = max(0.0, min(100.0, self._estimated_position))
-
-        # Pulse telemetry is precise, but real RV slides often settle a fraction
-        # of a percent short of the learned end stop. Snap supported pulse slides
-        # to visible endpoints so Home Assistant shows fully closed/open when the
-        # pulse-derived position lands within the calibrated tolerance.
-        if self._supports_pulse_telemetry() and self._position_source == "quadrature":
-            if self._estimated_position <= SLIDE_ENDPOINT_SNAP_PERCENT:
-                self._estimated_position = 0.0
-            elif self._estimated_position >= (100.0 - SLIDE_ENDPOINT_SNAP_PERCENT):
-                self._estimated_position = 100.0
-
-
 
 
 class PrecisionPlexCleanNativeCover(PrecisionPlexTimedCover):

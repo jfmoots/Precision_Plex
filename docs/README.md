@@ -1,14 +1,13 @@
 # Precision Plex documentation
 
-These guides describe the current **v5.5.25** integration for the Georgetown GT5 34M5 reference coach. The [main README](../README.md) covers installation, pairing, features, and transport requirements.
+These guides describe the current **v5.5.28** integration for the Georgetown GT5 34M5 reference coach. The [main README](../README.md) covers installation, pairing, features, and transport requirements.
 
 ## Operation and setup
 
 - [Architecture and transport selection](architecture.md)
 - [HVAC controls, coach observations, and open checks](hvac.md)
 - [Hardware requirements](HARDWARE.md)
-- [Cover position and encoder calibration](position_estimation.md)
-- [Smart slide telemetry](SMART_SLIDE_TELEMETRY.md)
+- [Timed slide position](position_estimation.md)
 - [Smart current-sense awning control](SMART_AWNING_CONTROL.md)
 - [Reference calibrations](reference_calibrations.md)
 - [Mobile dashboard example](mobile_dashboard.md)

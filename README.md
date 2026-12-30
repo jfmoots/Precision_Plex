@@ -5,13 +5,13 @@ systems.
 
 ## Current release
 
-**v5.5.27 - Coordinated HVAC sessions and slide feedback protection**
+**v5.5.28 - Timed slide controls**
 
-- Adds `precision_plex.set_hvac` to apply mode, temperature, and fan settings as one ordered request.
-- Keeps one Bluetooth connection across all confirmed steps in an HVAC request, with touchscreen-change checks and mode-settling handling.
-- Preserves the local optional bridge HVAC interface, gated by an explicit capability advertisement. Existing RC7 firmware continues using the Pi for HVAC commands.
-- Includes v5.5.26's calibrated-slide missing-feedback protection and encoder startup-reporting guidance.
-- Passes 73 simulated integration tests. No new hardware movement or HVAC command tests were performed for this release.
+Bedroom, sofa and wardrobe covers now estimate position from elapsed command time and the existing per-direction travel settings. This removes the slide encoder requirement, calibration subscriptions and three-second no-movement check. Existing cover IDs, jog controls, HVAC features and awning current sensing are preserved.
+
+**Supervise travel.** A command can continue for the requested time even if a slide never starts. Stop immediately if travel is abnormal. After upgrading, verify each physical endpoint and correct the displayed estimate with the matching reset button. Review automations that relied on encoder attributes.
+
+The standard HA buttons follow estimated endpoints. Manual jog remains available. The bridge update is independent.
 
 See the [documentation index](docs/README.md) for setup, transport, HVAC, hardware, calibration, and protocol references. The [changelog](CHANGELOG.md) records released changes; supporting guides describe the current code.
 
@@ -26,7 +26,7 @@ See the [documentation index](docs/README.md) for setup, transport, HVAC, hardwa
 - Front and rear climate entities with setpoint, mode, and fan control over Bluetooth, confirmed by LIN PID37
 - Two-zone HVAC room temperature, setpoint, mode, phase, operating state, fan,
   and compressor-lockout telemetry from LIN
-- Optional slide quadrature and awning current-sensing enhancements
+- Timed slide estimates and optional awning current sensing
 
 Generator cumulative runtime now prefers validated LIN PIDBA telemetry with
 Bluetooth fallback.
@@ -51,8 +51,7 @@ nothing. An ambiguous result or safety refusal ends the request.
 
 Bridge firmware v0.6.7 adds the bedroom, sofa, and wardrobe slide actions. The
 same LIN preference and Bluetooth fallback apply when those actions are
-configured. Calibrated slides require encoder feedback for travel and preserve their last
-position if readings are missing. Uncalibrated timing-only slides retain timed estimates.
+configured. The travel timer applies to both transports.
 
 With bridge firmware v0.6.8 and its native generator action configured, manual
 Start and Stop and the managed AutoStart and AutoStop actions also prefer LIN.
@@ -138,17 +137,9 @@ Model_Georgetown_GT_34M5_w_2AC
 
 Other coaches may use different circuits, commands, tanks, slides, or profiles.
 
-## Slide encoder calibration
+## Slide timing
 
-With individual ESPHome motor encoder entities available, teach each slide
-its two physical endpoints. At full retraction, press its **Reset Fully
-Retracted** button. At full extension, press **Reset Fully Extended**. Allow
-the motor counts to settle before pressing either calibration button.
-
-The integration uses both signed motor counts once it has both readings.
-It infers each motor's direction from the two endpoints and retains the
-calibration across Home Assistant restarts. Existing installations continue
-using their prior travel sensor until signed calibration is complete.
+See [position tracking](docs/position_estimation.md) for timing, recovery and endpoint controls.
 
 ## Diagnostics
 

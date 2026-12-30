@@ -6,21 +6,11 @@ This integration was reverse engineered from a Precision Plex system installed i
 
 Different Precision Plex equipped coaches may expose different numbers of slides, lights, tanks, relays, and sensors. The protocol documentation in `/docs` is intended to help other owners adapt the integration to their specific coach configuration.
 
-## Quadrature Full-Travel Counts
+## Default travel times
 
-The counts below are historical aggregate quadrature measurements for the reference coach. Current releases prefer signed two-motor endpoint calibration when complete, retain legacy telemetry during migration, and use timing estimates when telemetry is unavailable. Follow [position calibration](position_estimation.md) for the current procedure.
+The reference bedroom was later tuned to 29 seconds out and 26 seconds in. Existing number settings are preserved.
 
-| Slide | Full Travel Count |
-| --- | ---: |
-| Bedroom Slide | 21,727 |
-| Sofa Slide | 21,503 |
-| Wardrobe Slide | 13,873 |
-
-These values were measured from full-retract to full-extension using ESPHome `rotary_encoder` decoding of the Lippert motor Hall sensor channels.
-
-## Timing Fallback Calibrations
-
-Timing remains available as a fallback. The patio awning can additionally use [current-sense endpoint detection](SMART_AWNING_CONTROL.md).
+The patio awning can additionally use [current-sense endpoint detection](SMART_AWNING_CONTROL.md).
 
 | Device | Open / Out | Close / In |
 | --- | ---: | ---: |
