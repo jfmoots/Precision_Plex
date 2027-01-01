@@ -1,1 +1,1 @@
-Precision Plex v5.5.28 - Timed slide controls
+Precision Plex v5.5.29 - Separate LIN telemetry and command routing

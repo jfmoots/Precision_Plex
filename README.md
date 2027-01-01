@@ -5,7 +5,11 @@ systems.
 
 ## Current release
 
-**v5.5.28 - Timed slide controls**
+**v5.5.29 - Separate LIN telemetry and command routing**
+
+Use a dedicated PMM receiver for LIN telemetry while the wireless TP bridge handles command injection, local timing and acknowledgments. LIN Workbench reports independent receiver and injector health. See [split setup](#separate-lin-receiver-and-injector).
+
+### Timed slide controls
 
 Bedroom, sofa and wardrobe covers now estimate position from elapsed command time and the existing per-direction travel settings. This removes the slide encoder requirement, calibration subscriptions and three-second no-movement check. Existing cover IDs, jog controls, HVAC features and awning current sensing are preserved.
 
@@ -118,7 +122,7 @@ For updates, install the desired release through HACS or replace the integration
 
 Close the vendor app and select the discovered Precision Plex controller. On the wall panel, open **Setup → Wireless → Pair with Mobile**. The pairing window is brief; follow the setup form and reactivate it as needed until pairing completes.
 
-The integration's Configure options provide **ESPHome LIN bridge ID** and **Re-pair this Precision Plex controller**. Re-pairing rebuilds the host's Bluetooth pairing record and reloads the integration; use it after an adapter change or broken bond rather than adding a duplicate entry.
+The integration's Configure options provide **ESPHome LIN bridge ID**, **ESPHome LIN injector ID (optional)** and **Re-pair this Precision Plex controller**. Re-pairing rebuilds the host's Bluetooth pairing record and reloads the integration; use it after an adapter change or broken bond rather than adding a duplicate entry.
 
 ### HVAC requirements
 
@@ -171,3 +175,20 @@ Slides, awnings, generators, water heaters, and other RV equipment control real
 physical systems. Maintain line-of-sight during movement, preserve factory
 controls and interlocks, and follow the vehicle and equipment manufacturers'
 safety instructions.
+
+### Separate LIN receiver and injector
+
+For a dedicated [PMM receiver](https://github.com/jfmoots/esphome_precision_plex_lin/tree/receiver-stable),
+use **Configure** on the existing Precision Plex entry. Enter the receiver's
+bridge ID (default `pmm-lin-rx`) and the original wireless TP bridge ID as
+the injector. Keep Bluetooth re-pairing unchecked. Leave the injector field
+blank for the original single-bridge behavior.
+
+The integration consumes telemetry and observed commands only from the selected
+receiver's `esphome.precision_plex_pmm_snapshot` events. The injector's
+`esphome.precision_plex_lin_snapshot` events supply readiness and request
+results. Both must be fresh for native LIN actions. Existing Bluetooth
+fallback rules still apply. Loss of the injector does not invalidate PMM
+telemetry. To revert, clear both IDs for a single auto-discovered legacy
+bridge, or select the original bridge and clear the injector. Keep the
+existing integration and device registrations throughout.

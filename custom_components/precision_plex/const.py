@@ -3,6 +3,7 @@
 from homeassistant.const import CONF_ADDRESS
 
 DOMAIN = "precision_plex"
+CONF_LIN_INJECTOR_ID = "lin_injector_id"
 CONF_LIN_BRIDGE_ID = "lin_bridge_id"
 PLATFORMS = ["binary_sensor", "cover", "button", "climate", "light", "switch", "number", "sensor"]
 

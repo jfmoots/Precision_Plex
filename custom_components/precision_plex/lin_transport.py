@@ -22,6 +22,7 @@ from .motion import MotionEnd
 _LOGGER = logging.getLogger(__name__)
 
 LIN_SNAPSHOT_EVENT = "esphome.precision_plex_lin_snapshot"
+PMM_EVENT = "esphome.precision_plex_pmm_snapshot"
 SNAPSHOT_MAX_AGE_SECONDS = 4.0
 OUTPUT_COMMAND_TIMEOUT_SECONDS = 7.0
 HVAC_BLE_RESPONSE_TIMEOUT_SECONDS = 30.0
@@ -125,18 +126,26 @@ _HVAC_ZONE_2_KEYS = {key for key in LIN_ENTITY_NAMES if key.startswith("hvac_zon
 class PrecisionPlexLinTelemetry:
     """Track a co-located ESPHome LIN bridge without fixed entity IDs."""
 
+    _injector_id: str | None = None
+
     def __init__(
         self,
         hass: HomeAssistant,
         listener: Callable[[], None],
         *,
         selected_bridge_id: str | None = None,
+        injector_id: str | None = None,
         allow_auto_binding: Callable[[], bool] = lambda: True,
         on_heartbeat: Callable[[], None] | None = None,
     ) -> None:
         self.hass = hass
         self._listener = listener
         self._selected_bridge_id = selected_bridge_id
+        self._injector_id = injector_id
+        self._injector: dict[str, Any] = {}
+        self._injector_received: float | None = None
+        self._unsub_injector = None
+        self._unsub_injector_expiry = None
         self._allow_auto_binding = allow_auto_binding
         self._on_heartbeat = on_heartbeat
         self._multiple_bridges_seen = False
@@ -166,17 +175,30 @@ class PrecisionPlexLinTelemetry:
     @callback
     def start(self) -> None:
         """Discover existing bridge entities and watch for late ESPHome setup."""
-        self._discover()
-        self._unsub_state = self.hass.bus.async_listen(
-            EVENT_STATE_CHANGED, self._handle_state_changed
-        )
+        if not self._injector_id:
+            self._discover()
+            self._unsub_state = self.hass.bus.async_listen(
+                EVENT_STATE_CHANGED, self._handle_state_changed
+            )
         self._unsub_snapshot = self.hass.bus.async_listen(
-            LIN_SNAPSHOT_EVENT, self._handle_snapshot
+            PMM_EVENT if self._injector_id else LIN_SNAPSHOT_EVENT, self._handle_snapshot
         )
+        if self._injector_id:
+            self._unsub_injector = self.hass.bus.async_listen(
+                LIN_SNAPSHOT_EVENT, self._handle_injector
+            )
 
     @callback
     def stop(self) -> None:
         """Stop watching Home Assistant state changes."""
+        if self._unsub_injector:
+            self._unsub_injector()
+            self._unsub_injector = None
+        if self._unsub_injector_expiry:
+            self._unsub_injector_expiry()
+            self._unsub_injector_expiry = None
+        self._injector.clear()
+        self._injector_received = None
         if self._unsub_state is not None:
             self._unsub_state()
             self._unsub_state = None
@@ -311,6 +333,16 @@ class PrecisionPlexLinTelemetry:
             SNAPSHOT_MAX_AGE_SECONDS,
             self._handle_snapshot_expired,
         )
+        if not self._injector_id:
+            self._resolve_requests(bridge_id, payload)
+        elif event.data.get("device_id"):
+            self.device_id = event.data["device_id"]
+        if meaningful_changed or bridge_changed or bridge_restarted or not was_fresh:
+            self._listener()
+        elif self._on_heartbeat is not None:
+            self._on_heartbeat()
+
+    def _resolve_requests(self, bridge_id: str, payload: dict[str, Any]) -> None:
         for command in ("output", "generator"):
             request_id = payload.get(f"{command}_request_id")
             status = payload.get(f"{command}_request_status")
@@ -318,10 +350,52 @@ class PrecisionPlexLinTelemetry:
                 waiter = self._command_waiters.get((bridge_id, request_id))
                 if waiter is not None and not waiter.done():
                     waiter.set_result(status)
-        if meaningful_changed or bridge_changed or bridge_restarted or not was_fresh:
+
+    @property
+    def _command_state(self) -> dict[str, Any]:
+        if not self._injector_id:
+            return self._snapshot
+        if (self._injector_received is None or
+                time.monotonic() - self._injector_received > SNAPSHOT_MAX_AGE_SECONDS):
+            return {}
+        return self._injector
+
+    @callback
+    def _expire_injector(self, _now: Any) -> None:
+        self._unsub_injector_expiry = None
+        self._injector_received = None
+        self._injector.clear()
+        self._listener()
+
+    @callback
+    def _handle_injector(self, event: Event) -> None:
+        """Consume only action readiness and receipts. Never refresh COM1 data."""
+        if not self._injector_id or event.data.get("bridge_id") != self._injector_id:
+            return
+        payload = event.data.get("payload")
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except ValueError:
+                return
+        if not isinstance(payload, dict) or payload.get("schema") != 1:
+            return
+        # Build 015.0 includes these fields even in compact heartbeats.
+        state = {key: value for key, value in payload.items()
+                 if key in ("bus_active", "firmware_version", *_SNAPSHOT_SOURCE_KEYS.values())
+                 or key.endswith(("_capable", "_motion_request", "_motion_status",
+                                  "_request_id", "_request_status"))}
+        changed = state != self._command_state
+        self._injector = state
+        self._injector_received = time.monotonic()
+        if self._unsub_injector_expiry:
+            self._unsub_injector_expiry()
+        self._unsub_injector_expiry = async_call_later(
+            self.hass, SNAPSHOT_MAX_AGE_SECONDS, self._expire_injector
+        )
+        self._resolve_requests(self._injector_id, state)
+        if changed:
             self._listener()
-        elif self._on_heartbeat is not None:
-            self._on_heartbeat()
 
     def fresh_output_value(self, key: str) -> bool | None:
         """Read an output from a recent PID32 frame, excluding display grace."""
@@ -337,7 +411,7 @@ class PrecisionPlexLinTelemetry:
     @property
     def output_control_capable(self) -> bool:
         """Return whether the most recent bridge advertises desired-state control."""
-        return self._snapshot.get("output_control_capable") is True
+        return self._command_state.get("output_control_capable") is True
 
     @property
     def output_control_available(self) -> bool:
@@ -370,9 +444,9 @@ class PrecisionPlexLinTelemetry:
     def full_command_support(self) -> bool:
         """Return whether the bridge firmware advertises the complete command set."""
         return (
-            self._snapshot.get("generator_command_capable") is True
-            and self._snapshot.get("output_control_capable") is True
-            and all(self._snapshot.get(f"{key}_motion_capable") is True for key in LIN_MOTION_KEYS)
+            self._command_state.get("generator_command_capable") is True
+            and self._command_state.get("output_control_capable") is True
+            and all(self._command_state.get(f"{key}_motion_capable") is True for key in LIN_MOTION_KEYS)
         )
 
     @property
@@ -427,7 +501,7 @@ class PrecisionPlexLinTelemetry:
         self, service: str, key: str, data: dict[str, Any], success: set[str]
     ) -> bool:
         request_id = uuid4().hex
-        request = (self.bridge_id, request_id)
+        request = (self._injector_id or self.bridge_id, request_id)
         future = asyncio.get_running_loop().create_future()
         self._command_waiters[request] = future
 
@@ -459,7 +533,7 @@ class PrecisionPlexLinTelemetry:
     @property
     def hvac_ble_capable(self) -> bool:
         """Whether the reporting LIN bridge supports the HVAC BLE transaction."""
-        return self.snapshot_fresh and self._snapshot.get("hvac_ble_capable") is True
+        return self.snapshot_fresh and self._command_state.get("hvac_ble_capable") is True
 
     async def async_hvac_ble_command(self, zone: int, data: dict[str, int]) -> bool:
         """Return False only for a correlated, explicit zero-write refusal."""
@@ -498,12 +572,14 @@ class PrecisionPlexLinTelemetry:
         )
 
     def _command_action(self, action: str, capability: str, source: str) -> str | None:
-        """Resolve an advertised action on the same bridge as the live telemetry."""
-        bridge_id = self.bridge_id
+        """Require live feedback on both ends before dispatching to the injector."""
+        bridge_id = self._injector_id or self.bridge_id
         if (
             not self.snapshot_fresh
             or self._snapshot.get("bus_active") is not True
-            or self._snapshot.get(capability) is not True
+            or self._command_state.get("bus_active") is not True
+            or self._command_state.get(source) is not True
+            or self._command_state.get(capability) is not True
             or self._snapshot.get(source) is not True
             or bridge_id is None
             or bridge_id == "unknown"
@@ -523,9 +599,9 @@ class PrecisionPlexLinTelemetry:
         def status() -> str | None:
             if self.bridge_id != bridge_id or not self.snapshot_fresh:
                 return None
-            if self._snapshot.get(f"{key}_motion_request") != request_id:
+            if self._command_state.get(f"{key}_motion_request") != request_id:
                 return None
-            return self._snapshot.get(f"{key}_motion_status")
+            return self._command_state.get(f"{key}_motion_status")
 
         async def send(operation: str) -> None:
             await asyncio.wait_for(
@@ -545,6 +621,8 @@ class PrecisionPlexLinTelemetry:
 
         if stop_event.is_set():
             return MotionEnd.CANCELED
+        if self._injector_id and self.motion_action(key) != service:
+            raise HomeAssistantError("LIN injector is no longer available")
         loop = asyncio.get_running_loop()
         started = loop.time()
         finish_by = started + max_ms / 1000 + 1.5
@@ -568,6 +646,8 @@ class PrecisionPlexLinTelemetry:
                 # event can take longer to arrive, so renew the same request
                 # while waiting for acknowledgement as well. The bridge only
                 # renews an already active request with this ID.
+                if self._injector_id and self.motion_action(key) != service:
+                    raise HomeAssistantError("Lost LIN feedback during motion")
                 await send("renew")
                 try:
                     await asyncio.wait_for(stop_event.wait(), timeout=0.2)
@@ -818,6 +898,23 @@ class PrecisionPlexLinTelemetry:
     def snapshot(self) -> dict[str, Any]:
         """Return the current snapshot for diagnostic attributes."""
         return dict(self._snapshot) if self.snapshot_fresh else {}
+
+    @property
+    def injector_health(self) -> dict[str, Any]:
+        """Report injector health even if the separate receiver has gone offline."""
+        if not self._injector_id:
+            return {}
+        state = self._command_state
+        return {
+            "lin_injector_id": self._injector_id,
+            "lin_injector_fresh": bool(state),
+            "lin_injector_bus_active": state.get("bus_active"),
+            "lin_injector_firmware": state.get("firmware_version"),
+            "lin_injector_actions_ready": (
+                self.generator_action is not None and self.output_control_available
+                and all(self.motion_action(key) is not None for key in LIN_MOTION_KEYS)
+            ),
+        }
 
     @property
     def command_intent_capable(self) -> bool:

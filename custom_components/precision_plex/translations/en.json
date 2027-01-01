@@ -30,10 +30,11 @@
     "step": {
       "init": {
         "title": "Precision Plex Maintenance",
-        "description": "Set the ESPHome LIN bridge ID for this coach. Use the YAML lin_bridge_id value. Leave it blank for automatic discovery with one coach and one bridge.\n\nUse this screen to repair Bluetooth pairing for an already configured Precision Plex controller.\n\nThis is useful if:\n\n• Home Assistant was restored from backup\n• The SD card or hardware was changed\n• The Bluetooth adapter was changed\n• Precision Plex entities are unavailable after a Bluetooth change\n• The controller appears connected but telemetry is not updating\n\nThe re-pair tool will disconnect the current BLE session, clear the stored BlueZ Bluetooth device record, pair again, mark the controller trusted, and reload the integration.\n\nController: {address}",
+        "description": "Set the ESPHome LIN bridge ID for this coach. Use the YAML lin_bridge_id value. Leave both IDs blank for automatic discovery with one coach and one bridge. For split operation enter the PMM receiver as the bridge and the wireless TP node as the injector. Leave the injector blank for a single bridge.\n\nUse this screen to repair Bluetooth pairing for an already configured Precision Plex controller.\n\nThis is useful if:\n\n• Home Assistant was restored from backup\n• The SD card or hardware was changed\n• The Bluetooth adapter was changed\n• Precision Plex entities are unavailable after a Bluetooth change\n• The controller appears connected but telemetry is not updating\n\nThe re-pair tool will disconnect the current BLE session, clear the stored BlueZ Bluetooth device record, pair again, mark the controller trusted, and reload the integration.\n\nController: {address}",
         "data": {
           "start_repair": "Re-pair this Precision Plex controller",
-          "lin_bridge_id": "ESPHome LIN bridge ID"
+          "lin_bridge_id": "ESPHome LIN bridge ID",
+          "lin_injector_id": "ESPHome LIN injector ID (optional)"
         }
       },
       "repair_pair": {
@@ -47,6 +48,7 @@
     "error": {
       "pairing_mode_required": "Confirm that the Precision Plex controller is in Pair with Mobile mode before continuing.",
       "pairing_failed": "Re-pair failed. Put the wall panel back into Pair with Mobile mode and try again. Keep pressing Pair with Mobile whenever the button returns to its normal color.",
+      "invalid_injector": "Split operation requires a receiver ID and a different injector ID.",
       "invalid_bridge_id": "Enter the bridge ID from the ESPHome YAML.",
       "bridge_already_configured": "This bridge is assigned to another Precision Plex entry."
     },

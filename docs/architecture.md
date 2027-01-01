@@ -1,6 +1,6 @@
 # Architecture
 
-This guide describes the current v5.5.28 integration. The earlier persistent-Bluetooth design is part of the [release history](../CHANGELOG.md).
+This guide describes the current v5.5.29 integration. The earlier persistent-Bluetooth design is part of the [release history](../CHANGELOG.md).
 
 ## Transport model
 
@@ -11,6 +11,8 @@ Precision Plex controller / coach LIN bus
 ```
 
 The coordinator merges telemetry field by field. Fresh LIN values take priority; Bluetooth is a fallback where equivalent data is decoded. Some features, including climate entities, require LIN feedback and have no Bluetooth-only telemetry equivalent.
+
+With [separate receiver and injector IDs](../README.md#separate-lin-receiver-and-injector), the PMM snapshot supplies telemetry and observed intent. Only the wireless TP node may acknowledge native command requests. Each has an independent heartbeat timeout. Without an injector ID, a single bridge retains both roles.
 
 Native LIN actions are preferred for supported outputs, motion, and generator commands when the bridge and the required action/feedback are healthy. Bluetooth fallback is allowed when LIN was unavailable before sending or explicitly reports that nothing was sent. An ambiguous result or safety refusal ends the request rather than risking a duplicate action.
 
