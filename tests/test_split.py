@@ -52,6 +52,8 @@ class SplitTransport(IsolatedAsyncioTestCase):
         self.now += 5
         self.emit("tp-node", water_pump=False)
         self.assertFalse(self.t.snapshot_fresh)
+        self.assertTrue(self.t.injector_health["lin_injector_fresh"])
+        self.assertFalse(self.t.injector_health["lin_injector_actions_ready"])
         self.assertIsNone(self.t.value("water_pump"))
         self.assertIsNone(self.t.generator_action)
 

@@ -382,7 +382,7 @@ class PrecisionPlexLinTelemetry:
             return
         # Build 015.0 includes these fields even in compact heartbeats.
         state = {key: value for key, value in payload.items()
-                 if key in ("bus_active", *_SNAPSHOT_SOURCE_KEYS.values())
+                 if key in ("bus_active", "firmware_version", *_SNAPSHOT_SOURCE_KEYS.values())
                  or key.endswith(("_capable", "_motion_request", "_motion_status",
                                   "_request_id", "_request_status"))}
         changed = state != self._command_state
@@ -897,13 +897,24 @@ class PrecisionPlexLinTelemetry:
     @property
     def snapshot(self) -> dict[str, Any]:
         """Return the current snapshot for diagnostic attributes."""
-        if not self.snapshot_fresh:
+        return dict(self._snapshot) if self.snapshot_fresh else {}
+
+    @property
+    def injector_health(self) -> dict[str, Any]:
+        """Report injector health even if the separate receiver has gone offline."""
+        if not self._injector_id:
             return {}
-        data = dict(self._snapshot)
-        if self._injector_id:
-            data["injector_id"] = self._injector_id
-            data["injector_fresh"] = bool(self._command_state)
-        return data
+        state = self._command_state
+        return {
+            "lin_injector_id": self._injector_id,
+            "lin_injector_fresh": bool(state),
+            "lin_injector_bus_active": state.get("bus_active"),
+            "lin_injector_firmware": state.get("firmware_version"),
+            "lin_injector_actions_ready": (
+                self.generator_action is not None and self.output_control_available
+                and all(self.motion_action(key) is not None for key in LIN_MOTION_KEYS)
+            ),
+        }
 
     @property
     def command_intent_capable(self) -> bool:
