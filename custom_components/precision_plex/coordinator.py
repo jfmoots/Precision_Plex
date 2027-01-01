@@ -22,6 +22,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_LIN_BRIDGE_ID,
+    CONF_LIN_INJECTOR_ID,
     DOMAIN,
     PAIRING_CHARACTERISTIC_UUID,
     PAIRING_INIT_PAYLOAD,
@@ -196,6 +197,7 @@ class PrecisionPlexStateCoordinator:
             hass,
             self._handle_lin_update,
             selected_bridge_id=entry.options.get(CONF_LIN_BRIDGE_ID) or None,
+            injector_id=entry.options.get(CONF_LIN_INJECTOR_ID) or None,
             allow_auto_binding=lambda: len(hass.config_entries.async_entries(DOMAIN)) == 1,
             on_heartbeat=self._handle_lin_heartbeat,
         )

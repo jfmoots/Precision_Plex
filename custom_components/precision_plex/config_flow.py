@@ -30,6 +30,7 @@ from homeassistant.core import callback
 
 from .const import (
     CONF_LIN_BRIDGE_ID,
+    CONF_LIN_INJECTOR_ID,
     DOMAIN,
     PAIRING_CHARACTERISTIC_UUID,
     PAIRING_INIT_PAYLOAD,
@@ -373,35 +374,42 @@ class PrecisionPlexOptionsFlow(config_entries.OptionsFlowWithReload):
         """Offer maintenance actions for an existing Precision Plex entry."""
         errors = {}
 
-        bridge_id = self.config_entry.options.get(CONF_LIN_BRIDGE_ID, "")
+        fields = (CONF_LIN_BRIDGE_ID, CONF_LIN_INJECTOR_ID)
+        ids = {k: self.config_entry.options.get(k, "") for k in fields}
         if user_input is not None:
             if user_input.get(CONF_REPAIR_START):
                 return await self.async_step_repair_pair()
-
-            bridge_id = user_input.get(CONF_LIN_BRIDGE_ID, "").strip()
-            if bridge_id and (
-                bridge_id == "unknown" or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", bridge_id)
+            ids = {k: user_input.get(k, "").strip() for k in fields}
+            for key, value in ids.items():
+                if not value:
+                    continue
+                if value == "unknown" or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", value):
+                    errors[key] = "invalid_bridge_id"
+                elif any(
+                    entry.entry_id != self.config_entry.entry_id
+                    and value in (entry.options.get(k) for k in fields)
+                    for entry in self.hass.config_entries.async_entries(DOMAIN)
+                ):
+                    errors[key] = "bridge_already_configured"
+            if ids[CONF_LIN_INJECTOR_ID] and (
+                not ids[CONF_LIN_BRIDGE_ID] or ids[CONF_LIN_BRIDGE_ID] == ids[CONF_LIN_INJECTOR_ID]
             ):
-                errors[CONF_LIN_BRIDGE_ID] = "invalid_bridge_id"
-            elif bridge_id and any(
-                entry.entry_id != self.config_entry.entry_id
-                and entry.options.get(CONF_LIN_BRIDGE_ID) == bridge_id
-                for entry in self.hass.config_entries.async_entries(DOMAIN)
-            ):
-                errors[CONF_LIN_BRIDGE_ID] = "bridge_already_configured"
-            else:
+                errors[CONF_LIN_INJECTOR_ID] = "invalid_injector"
+            if not errors:
                 options = dict(self.config_entry.options)
-                if bridge_id:
-                    options[CONF_LIN_BRIDGE_ID] = bridge_id
-                else:
-                    options.pop(CONF_LIN_BRIDGE_ID, None)
+                for key, value in ids.items():
+                    if value:
+                        options[key] = value
+                    else:
+                        options.pop(key, None)
                 return self.async_create_entry(title="", data=options)
 
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(
                 {
-                    vol.Optional(CONF_LIN_BRIDGE_ID, default=bridge_id): str,
+                    vol.Optional(CONF_LIN_BRIDGE_ID, default=ids[CONF_LIN_BRIDGE_ID]): str,
+                    vol.Optional(CONF_LIN_INJECTOR_ID, default=ids[CONF_LIN_INJECTOR_ID]): str,
                     vol.Required(CONF_REPAIR_START, default=False): bool,
                 }
             ),
