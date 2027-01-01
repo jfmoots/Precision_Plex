@@ -16,6 +16,7 @@ from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
+from .travel import TravelObserver
 from .coordinator import PrecisionPlexStateCoordinator
 
 
@@ -61,6 +62,9 @@ async def async_setup_entry(
     coordinator: PrecisionPlexStateCoordinator = hass.data[DOMAIN][entry.entry_id]
     async_add_entities(
         [
+            TravelObserver(entry, "sofa", 30, 28),
+            TravelObserver(entry, "wardrobe", 18, 17),
+            TravelObserver(entry, "bedroom", 29, 26),
             PrecisionPlexCoachBatterySensor(coordinator, entry),
             PrecisionPlexFreshWaterTankSensor(coordinator, entry),
             PrecisionPlexGreyWaterTankSensor(coordinator, entry),
