@@ -1,1 +1,1 @@
-Precision Plex v5.5.30 - Persistent slide positions and adjustable endpoint padding
+Precision Plex v5.5.31 - Slide travel observation
