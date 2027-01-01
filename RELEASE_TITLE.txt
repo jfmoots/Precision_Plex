@@ -1,1 +1,1 @@
-Precision Plex v5.5.29 - Separate LIN telemetry and command routing
+Precision Plex v5.5.30 - Persistent slide positions and adjustable endpoint padding
