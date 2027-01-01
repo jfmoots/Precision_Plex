@@ -41,6 +41,9 @@ DEFAULT_RUNTIME_SETTINGS: dict[str, float] = {
     "sofa_slide_open_seconds": 32.0,
     "sofa_slide_close_seconds": 28.0,
     "sofa_slide_jog_seconds": 5.0,
+    **{f"{slide}_slide_{direction}_padding_seconds": 0.0
+       for slide in ("bed", "wardrobe", "sofa")
+       for direction in ("open", "close")},
 }
 
 
@@ -58,6 +61,11 @@ class PrecisionPlexNumberDescription:
 
 
 NUMBERS: tuple[PrecisionPlexNumberDescription, ...] = (
+    *(PrecisionPlexNumberDescription(
+        key=f"{slide}_slide_{direction}_padding_seconds",
+        name=f"{slide.title()} Slide {direction.title()} Padding Seconds",
+        default=0.0, minimum=0.0, maximum=5.0, step=0.5,
+    ) for slide in ("bed", "wardrobe", "sofa") for direction in ("open", "close")),
     PrecisionPlexNumberDescription(
         key="awning_open_seconds",
         name="Awning Open Seconds",
@@ -235,6 +243,7 @@ class PrecisionPlexTravelTimeNumber(NumberEntity, RestoreEntity):
 
     async def async_added_to_hass(self) -> None:
         """Restore previous value."""
+        await super().async_added_to_hass()
         last_state = await self.async_get_last_state()
         if last_state is not None:
             try:

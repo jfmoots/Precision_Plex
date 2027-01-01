@@ -28,6 +28,8 @@ class TimedSlides(IsolatedAsyncioTestCase):
                         async_write_hold_stream=send, is_bit_on=Mock(return_value=False),
                         runtime_settings={d.out_seconds_setting_key: 40, d.in_seconds_setting_key: 20},
                     )
+                    coordinator.runtime_settings[d.key + "_open_padding_seconds"] = 2
+                    coordinator.runtime_settings[d.key + "_close_padding_seconds"] = 1
                     entity = cls(coordinator, None, d)
                     entity.async_write_ha_state = Mock()
                     entity.async_get_last_state = AsyncMock(return_value=SimpleNamespace(
@@ -45,7 +47,11 @@ class TimedSlides(IsolatedAsyncioTestCase):
                     await entity.async_close_cover()
                     await entity._hold_task
                     await entity.async_close_cover()
-                    self.assertEqual(durations, [30, 10, 10])
+                    self.assertEqual(durations, [32, 10, 11])
+                    for endpoint in (100, 0):
+                        await entity.async_set_cover_position(position=endpoint)
+                        await entity._hold_task
+                    self.assertEqual(durations[-2:], [42, 21])
                     await entity.async_jog("out")
                     await entity._hold_task
                     self.assertEqual(durations[-1], 5)
@@ -62,3 +68,33 @@ class TimedSlides(IsolatedAsyncioTestCase):
                     await entity.async_stop_cover()
                     self.assertEqual(entity.current_cover_position, 35)
                     self.assertIsNone(entity._hold_task)
+
+    async def test_position_storage(self):
+        for d in cover.COVERS[1:]:
+            with self.subTest(key=d.key):
+                disk = {}
+                store = SimpleNamespace(
+                    async_load=AsyncMock(side_effect=lambda: disk.copy()),
+                    async_delay_save=lambda fn, delay: disk.update(fn()),
+                )
+                def fresh(attrs):
+                    entity = cover.PrecisionPlexCleanNativeCover(
+                        SimpleNamespace(address="offline", runtime_settings={}), None, d)
+                    entity.async_write_ha_state = Mock()
+                    entity._position_store = store
+                    entity.async_get_last_state = AsyncMock(return_value=SimpleNamespace(
+                        state="unavailable", attributes=attrs))
+                    return entity
+
+                entity = fresh({"estimated_position": 93.3, "current_position": 93})
+                await entity._async_restore_last_position()
+                entity._queue_position_save()
+                self.assertEqual(disk["position"], 93.3)
+                await entity.async_reset_estimated_position(100)
+                for attrs in ({}, {"current_position": 0}):
+                    restored = fresh(attrs)
+                    await restored._async_restore_last_position()
+                    self.assertEqual(restored.current_cover_position, 100)
+                    self.assertIsNone(restored._hold_task)
+                await restored.async_reset_estimated_position(0)
+                self.assertEqual(disk["position"], 0)

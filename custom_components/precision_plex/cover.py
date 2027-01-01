@@ -14,6 +14,7 @@ from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.helpers.device_registry import CONNECTION_BLUETOOTH
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
+from homeassistant.helpers.storage import Store
 
 from .const import (
     AWNING_IN_HOLD,
@@ -155,6 +156,8 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
     Legacy jog and calibration buttons remain available on the same device.
     """
 
+    _position_store: Store | None = None
+    _queued_position: float | None = None
     _attr_has_entity_name = True
     _attr_supported_features = (
         CoverEntityFeature.OPEN
@@ -209,7 +212,13 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
 
     async def async_added_to_hass(self) -> None:
         """Restore last estimated position and subscribe to coordinator updates."""
+        await super().async_added_to_hass()
+        if not self._is_awning():
+            address = self.coordinator.address.replace(":", "").lower()
+            key = f"{DOMAIN}.{address}.{self._plex_description.key}"
+            self._position_store = Store(self.hass, 1, key, atomic_writes=True)
         await self._async_restore_last_position()
+        self._queue_position_save()
 
         self._remove_listener = self.coordinator.async_add_listener(
             self._handle_coordinator_update
@@ -220,8 +229,27 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             )
         self._sync_motion_from_state()
 
+    def _queue_position_save(self) -> None:
+        """Coalesce motion updates and save the final estimate after settling."""
+        if self._position_store is None:
+            return
+        position = self._estimated_position
+        if position != self._queued_position:
+            self._queued_position = position
+            self._position_store.async_delay_save(lambda: {"position": position}, 0.5)
+
+    def _publish_position(self) -> None:
+        self.async_write_ha_state()
+        self._queue_position_save()
+
     async def _async_restore_last_position(self) -> None:
         """Restore the last Home Assistant estimated cover position."""
+        if self._position_store is not None:
+            data = await self._position_store.async_load()
+            position = data.get("position") if isinstance(data, dict) else None
+            if type(position) in (float, int) and 0 <= position <= 100:
+                self._estimated_position = self._queued_position = float(position)
+                return
         last_state = await self.async_get_last_state()
         if last_state is None:
             return
@@ -236,6 +264,10 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
                 self._position_source = "current_sense_timeout"
 
         restored_position = last_state.attributes.get("current_position")
+        if not self._is_awning():
+            restored_position = last_state.attributes.get("estimated_position", restored_position)
+            if restored_position is None:
+                return
         if restored_position is None and self._awning_close_unconfirmed:
             restored_position = last_state.attributes.get("estimated_position")
 
@@ -292,11 +324,14 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
         if self._remove_awning_endpoint_listener is not None:
             self._remove_awning_endpoint_listener()
             self._remove_awning_endpoint_listener = None
+        if self._position_store is not None:
+            await self._position_store.async_save({"position": self._estimated_position})
+        await super().async_will_remove_from_hass()
 
     @callback
     def _handle_coordinator_update(self) -> None:
         self._sync_motion_from_state()
-        self.async_write_ha_state()
+        self._publish_position()
 
     @callback
     def _handle_awning_endpoint_event(self, event: Any) -> None:
@@ -326,7 +361,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             endpoint,
             entity_id,
         )
-        self.async_write_ha_state()
+        self._publish_position()
 
     @property
     def available(self) -> bool:
@@ -414,6 +449,8 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             )
         else:
             attrs["slide_control_method"] = "Timed"
+            attrs["open_padding_seconds"] = self._padding_seconds("open")
+            attrs["close_padding_seconds"] = self._padding_seconds("close")
         return attrs
 
     async def async_open_cover(self, **kwargs: Any) -> None:
@@ -425,14 +462,14 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
         remaining_seconds = self._remaining_open_seconds()
         if remaining_seconds <= 0:
             self._estimated_position = 100.0
-            self.async_write_ha_state()
+            self._publish_position()
             return
 
         await self._async_start_hold(
             direction="out",
             release_payload=self._plex_description.out_release_payload,
             hold_payload=self._plex_description.out_hold_payload,
-            max_duration_seconds=remaining_seconds,
+            max_duration_seconds=self._hold_duration(remaining_seconds, "open"),
             target_endpoint=100.0,
         )
 
@@ -445,14 +482,14 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
         remaining_seconds = self._remaining_close_seconds()
         if remaining_seconds <= 0:
             self._estimated_position = 0.0
-            self.async_write_ha_state()
+            self._publish_position()
             return
 
         await self._async_start_hold(
             direction="in",
             release_payload=self._plex_description.in_release_payload,
             hold_payload=self._plex_description.in_hold_payload,
-            max_duration_seconds=remaining_seconds,
+            max_duration_seconds=self._hold_duration(remaining_seconds, "close"),
             target_endpoint=0.0,
         )
 
@@ -480,11 +517,17 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
                 await self._async_start_smart_awning_close()
                 return
 
+        if not self._is_awning():
+            if target_position == 100:
+                return await self.async_open_cover()
+            if target_position == 0:
+                return await self.async_close_cover()
+
         delta = target_position - self._estimated_position
 
         if abs(delta) < 1.0:
             self._estimated_position = target_position
-            self.async_write_ha_state()
+            self._publish_position()
             return
 
         if delta > 0:
@@ -539,7 +582,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             self._estimated_position = target_position
             self._awning_close_unconfirmed = False
             self._position_source = "time"
-            self.async_write_ha_state()
+            self._publish_position()
 
     async def async_stop_cover(self, **kwargs: Any) -> None:
         """Stop cover movement."""
@@ -559,7 +602,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
                 self._motion_started_at = None
                 self._last_position_update_at = None
                 self._active_direction = None
-                self.async_write_ha_state()
+                self._publish_position()
                 return
 
             await self._async_stop_hold_task()
@@ -587,7 +630,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             self._motion_started_at = None
             self._last_position_update_at = None
             self._active_direction = None
-            self.async_write_ha_state()
+            self._publish_position()
 
 
     async def _async_start_smart_awning_open(self) -> None:
@@ -609,7 +652,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             self._hold_task = asyncio.create_task(
                 self._async_smart_awning_open_runner(self._stop_event)
             )
-            self.async_write_ha_state()
+            self._publish_position()
 
     async def _async_start_smart_awning_close(self) -> None:
         """Start smart awning retract with current-sensed seat confirmation."""
@@ -630,7 +673,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             self._hold_task = asyncio.create_task(
                 self._async_smart_awning_close_runner(self._stop_event)
             )
-            self.async_write_ha_state()
+            self._publish_position()
 
     async def _async_smart_awning_open_runner(self, stop_event: asyncio.Event) -> None:
         """Run smart awning open sequence.
@@ -765,7 +808,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             self._active_direction = None
             self._hold_task = None
             self._stop_event = None
-            self.async_write_ha_state()
+            self._publish_position()
 
     async def _async_smart_awning_close_runner(self, stop_event: asyncio.Event) -> None:
         """Run smart awning close sequence using high-current seat detection.
@@ -885,7 +928,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             self._active_direction = None
             self._hold_task = None
             self._stop_event = None
-            self.async_write_ha_state()
+            self._publish_position()
 
     async def _async_wait_for_awning_current_above(
         self,
@@ -1009,7 +1052,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
                     target_endpoint=target_endpoint,
                 )
             )
-            self.async_write_ha_state()
+            self._publish_position()
 
     async def _async_hold_runner(
         self,
@@ -1058,7 +1101,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             self._active_direction = None
             self._hold_task = None
             self._stop_event = None
-            self.async_write_ha_state()
+            self._publish_position()
 
     async def _async_stop_hold_task(self) -> None:
         """Signal any active hold stream to stop without letting it wedge HA."""
@@ -1353,6 +1396,18 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
                 2.0 if self._plex_description.key == "awning" else 5.0,
             )
         )
+
+    def _hold_duration(self, remaining: float, direction: str) -> float:
+        if self._is_awning():
+            return remaining
+        return min(90.0, remaining + self._padding_seconds(direction))
+
+    def _padding_seconds(self, direction: str) -> float:
+        """Extra hold time only for a requested slide endpoint."""
+        if self._is_awning():
+            return 0.0
+        key = f"{self._plex_description.key}_{direction}_padding_seconds"
+        return min(5.0, max(0.0, self._runtime_setting(key, 0.0)))
 
     def _remaining_open_seconds(self) -> float:
         """Return remaining estimated seconds to fully open."""
