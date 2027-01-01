@@ -5,7 +5,11 @@ systems.
 
 ## Current release
 
-**v5.5.28 - Timed slide controls**
+**v5.5.29 - Separate LIN telemetry and command routing**
+
+Use a dedicated PMM receiver for LIN telemetry while the wireless TP bridge handles command injection, local timing and acknowledgments. LIN Workbench reports independent receiver and injector health. See [split setup](#separate-lin-receiver-and-injector).
+
+### Timed slide controls
 
 Bedroom, sofa and wardrobe covers now estimate position from elapsed command time and the existing per-direction travel settings. This removes the slide encoder requirement, calibration subscriptions and three-second no-movement check. Existing cover IDs, jog controls, HVAC features and awning current sensing are preserved.
 
@@ -118,7 +122,7 @@ For updates, install the desired release through HACS or replace the integration
 
 Close the vendor app and select the discovered Precision Plex controller. On the wall panel, open **Setup → Wireless → Pair with Mobile**. The pairing window is brief; follow the setup form and reactivate it as needed until pairing completes.
 
-The integration's Configure options provide **ESPHome LIN bridge ID** and **Re-pair this Precision Plex controller**. Re-pairing rebuilds the host's Bluetooth pairing record and reloads the integration; use it after an adapter change or broken bond rather than adding a duplicate entry.
+The integration's Configure options provide **ESPHome LIN bridge ID**, **ESPHome LIN injector ID (optional)** and **Re-pair this Precision Plex controller**. Re-pairing rebuilds the host's Bluetooth pairing record and reloads the integration; use it after an adapter change or broken bond rather than adding a duplicate entry.
 
 ### HVAC requirements
 

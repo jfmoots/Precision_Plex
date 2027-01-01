@@ -1,6 +1,6 @@
 # Precision Plex documentation
 
-These guides describe the current **v5.5.28** integration for the Georgetown GT5 34M5 reference coach. The [main README](../README.md) covers installation, pairing, features, and transport requirements.
+These guides describe the current **v5.5.29** integration for the Georgetown GT5 34M5 reference coach. The [main README](../README.md) covers installation, pairing, features, and transport requirements.
 
 ## Operation and setup
 
