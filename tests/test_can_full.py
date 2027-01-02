@@ -98,7 +98,7 @@ class TestGuard(IsolatedAsyncioTestCase):
         )
         self.assertTrue(t.can_full_installation)
         ops = []
-        status = {"firmware_version": "lin-telemetry-v0.6.16-build018.0-can"}
+        status = {"firmware_version": "lin-telemetry-v0.6.17-build019.0-can"}
 
         async def send(domain, service, data, **kw):
             op = data["operation"]

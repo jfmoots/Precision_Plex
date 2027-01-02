@@ -98,3 +98,53 @@ class TimedSlides(IsolatedAsyncioTestCase):
                     self.assertIsNone(restored._hold_task)
                 await restored.async_reset_estimated_position(0)
                 self.assertEqual(disk["position"], 0)
+
+    async def test_adaptive_positioning(self):
+        for cls in (cover.PrecisionPlexTimedCover, cover.PrecisionPlexCleanNativeCover):
+            for d in cover.COVERS:
+                with self.subTest(key=d.key, entity=cls.__name__):
+                    coordinator = SimpleNamespace(
+                        address="offline", lin=SimpleNamespace(can_full_installation=True),
+                        runtime_settings={d.out_seconds_setting_key: 40, d.in_seconds_setting_key: 20},
+                    )
+                    entity = cls(coordinator, None, d)
+                    name = "bedroom" if d.key == "bed_slide" else d.key.split("_")[0]
+                    obs = SimpleNamespace(state="Interrupted", attributes={
+                        "source": f"sensor.precision_plex_lin_receiver_{name}_can_travel",
+                        "extend_runs": [29, 30, 31], "extend": 30,
+                        "retract_runs": [15, 16], "retract": 16,
+                    })
+                    get = Mock(return_value=obs)
+                    entity.hass = SimpleNamespace(states=SimpleNamespace(get=get))
+                    if d.key == "awning":
+                        self.assertEqual(entity._out_full_seconds(), 40)
+                        get.assert_not_called()
+                        continue
+                    entity._async_start_hold = AsyncMock()
+                    entity._estimated_position = 25
+                    await entity.async_set_cover_position(position=75)
+                    args = entity._async_start_hold.await_args.kwargs
+                    self.assertEqual(args["max_duration_seconds"], 15)
+                    get.assert_called_with(f"sensor.precision_plex_{name}_travel_observer")
+                    self.assertEqual(entity._in_full_seconds(), 20)
+                    obs.attributes["retract_runs"].append(17)
+                    await entity.async_set_cover_position(position=15)
+                    self.assertAlmostEqual(entity._async_start_hold.await_args.kwargs["max_duration_seconds"], 1.6)
+                    with patch.object(cover, "time") as clock:
+                        entity._last_position_update_at = 100
+                        entity._motion_direction = "out"
+                        clock.monotonic.return_value = 103
+                        entity._update_estimated_position()
+                        self.assertAlmostEqual(entity._estimated_position, 35)
+                        entity._motion_direction = "in"
+                        clock.monotonic.return_value = 104.6
+                        entity._update_estimated_position()
+                        self.assertAlmostEqual(entity._estimated_position, 25)
+                    entity._motion_direction = None
+                    self.assertAlmostEqual(entity._remaining_open_seconds(), 30)
+                    self.assertAlmostEqual(entity._remaining_close_seconds(), 5)
+                    for bad in (None, [30,30,42], [30,30,float("nan")], [30,30,"x"]):
+                        obs.attributes["extend_runs"] = bad
+                        self.assertEqual(entity._out_full_seconds(), 40)
+                    obs.state = "unavailable"
+                    self.assertEqual(entity._in_full_seconds(), 20)
