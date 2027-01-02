@@ -34,7 +34,7 @@ class TravelObserver(SensorEntity, RestoreEntity):
 
     @property
     def extra_state_attributes(self):
-        return dict(self.data, observation_only=True, source=self.source)
+        return dict(self.data, observation_only=False, source=self.source)
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()

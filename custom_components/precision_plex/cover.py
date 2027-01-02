@@ -6,6 +6,7 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass
+from statistics import median
 from typing import Any
 
 from homeassistant.components.cover import CoverDeviceClass, CoverEntity, CoverEntityFeature
@@ -452,6 +453,10 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             )
         else:
             attrs["slide_control_method"] = "Timed"
+            for name, direction in (("open", "extend"), ("close", "retract")):
+                attrs[name + "_timing_source"] = (
+                    "learned" if self._learned_seconds(direction) else "configured"
+                )
             attrs["open_padding_seconds"] = self._padding_seconds("open")
             attrs["close_padding_seconds"] = self._padding_seconds("close")
         return attrs
@@ -1405,7 +1410,39 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
         return None
 
 
+    def _learned_seconds(self, direction: str) -> float | None:
+        """Require three consistent accepted full trips in this direction."""
+        key = self._lin_motion_key()
+        hass = getattr(self, "hass", None)
+        if not hass or not key or self._is_awning():
+            return None
+        slide = key.removesuffix("_slide")
+        obs = hass.states.get(f"sensor.precision_plex_{slide}_travel_observer")
+        if not obs or obs.state in ("unknown", "unavailable", "Waiting for CAN"):
+            return None
+        if obs.attributes.get("source") != f"sensor.precision_plex_lin_receiver_{slide}_can_travel":
+            return None
+        runs = obs.attributes.get(direction + "_runs")
+        if not isinstance(runs, (list, tuple)) or len(runs) < 3:
+            return None
+        recent = runs[-3:]
+        value = obs.attributes.get(direction)
+        if not all(
+            type(x) in (int, float) and 1 <= x <= 60 for x in [*recent, value]
+        ):
+            return None
+        center = median(recent)
+        if any(abs(x - center) > 0.10 * center for x in [*recent, value]):
+            return None
+        return float(value)
+
     def _out_full_seconds(self) -> float:
+        return self._learned_seconds("extend") or self._configured_out_seconds()
+
+    def _in_full_seconds(self) -> float:
+        return self._learned_seconds("retract") or self._configured_in_seconds()
+
+    def _configured_out_seconds(self) -> float:
         """Return current configured full open/extend travel time."""
         return float(
             getattr(self.coordinator, "runtime_settings", {}).get(
@@ -1414,7 +1451,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             )
         )
 
-    def _in_full_seconds(self) -> float:
+    def _configured_in_seconds(self) -> float:
         """Return current configured full close/retract travel time."""
         return float(
             getattr(self.coordinator, "runtime_settings", {}).get(
@@ -1450,7 +1487,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
         return max(
             0.0,
             ((100.0 - self._estimated_position) / 100.0)
-            * self._out_full_seconds(),
+            * self._configured_out_seconds(),
         )
 
     def _remaining_close_seconds(self) -> float:
@@ -1459,7 +1496,7 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
         return max(
             0.0,
             (self._estimated_position / 100.0)
-            * self._in_full_seconds(),
+            * self._configured_in_seconds(),
         )
 
     def _clamp_position(self) -> None:

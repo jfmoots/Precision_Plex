@@ -5,21 +5,19 @@ systems.
 
 ## Current release
 
-**Precision Plex v5.5.32 - CAN-guided full slide travel**
+**Precision Plex v5.5.33 - Adaptive slide timing**
 
-Full extension and retraction on the reference split installation now release on a matching CAN drive stop. HA also watches CAN during direct Bluetooth fallback. Jog, intermediate positions and awning behavior remain separate. Stops alone do not establish endpoints.
+Each direction uses learned timing for estimated position and intermediate moves after three consistent full runs. Configured times remain the fallback. CAN still controls full travel on the split installation. Install via Marketplace and restart HA before updating the injector to v0.6.17. Keep the v0.6.17 receiver. Supervise movement and keep factory controls available.
 
-Install via HACS, restart HA and update both ESPs to [v0.6.16](https://github.com/jfmoots/esphome_precision_plex_lin/releases/tag/v0.6.16) before operating. Review the [setup and safeguards](https://github.com/jfmoots/esphome_precision_plex_lin/blob/v0.6.16/docs/can-full.md). Full requests can exceed configured travel times. Supervise movement and keep the factory controls available.
-
-[Full Workbench](https://github.com/jfmoots/esphome_precision_plex_lin/blob/v0.6.16/dashboards/lin_workbench.yaml) · [Slides view](https://github.com/jfmoots/esphome_precision_plex_lin/blob/v0.6.16/dashboards/sofa-diagnostics-view.yaml)
+[Full Workbench](https://github.com/jfmoots/esphome_precision_plex_lin/blob/v0.6.17/dashboards/lin_workbench.yaml) · [Slides view](https://github.com/jfmoots/esphome_precision_plex_lin/blob/v0.6.17/dashboards/sofa-diagnostics-view.yaml)
 
 ### Persistent slide positions and adjustable endpoint padding
 
 Bedroom, wardrobe and sofa slides retain fractional position estimates across restarts and integration reloads. Each slide has separate open and close padding controls (0 to 5 seconds in half-second steps). Padding defaults to zero. No bridge update is required.
 
-The existing Open Seconds and Close Seconds settings represent typical travel time. If a setting already includes extra hold time, subtract that allowance before adding it as padding. For example, 30 seconds of travel plus 2 seconds of padding keeps a 32-second full extension. A halfway move from closed takes 15 seconds.
+The existing Open Seconds and Close Seconds settings represent typical travel time. If a setting already includes extra hold time, subtract that allowance before adding it as padding. For example, 30 seconds of travel plus 2 seconds of padding keeps a 32-second full extension. With configured timing, a halfway move from closed takes 15 seconds.
 
-Padding applies only to commands targeting a fully extended or retracted slide, up to 90 seconds total. Partial moves, jogs and position estimates exclude padding. A request at an already estimated endpoint does not start another hold. Supervise all movement and observe equipment limits. Timing cannot confirm physical travel. Check the initial estimate after upgrading and use the matching reset button at a known endpoint.
+In timed mode, padding applies only to commands targeting a fully extended or retracted slide, up to 90 seconds total. Partial moves, jogs and position estimates exclude padding. A request at an already estimated endpoint does not start another hold. Supervise all movement and observe equipment limits. Timing cannot confirm physical travel. Check the initial estimate after upgrading and use the matching reset button at a known endpoint.
 
 ### Separate LIN telemetry and command routing
 
@@ -208,3 +206,7 @@ fallback rules still apply. Loss of the injector does not invalidate PMM
 telemetry. To revert, clear both IDs for a single auto-discovered legacy
 bridge, or select the original bridge and clear the injector. Keep the
 existing integration and device registrations throughout.
+
+### Adaptive slide timing
+
+Each direction uses the observer’s smoothed duration once the last three accepted full trips and the learned duration are within 10% of the three-trip median. Restored samples count, but a seeded estimate alone does not. Missing, offline or inconsistent timing falls back to the configured value. Cover attributes `open_timing_source` and `close_timing_source` show the selection. These rates affect estimated position and intermediate targets. Full commands keep the existing CAN stop logic and configured fallback limits. Jog duration and awning control are unchanged.

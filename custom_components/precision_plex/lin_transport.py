@@ -611,7 +611,7 @@ class PrecisionPlexLinTelemetry:
         if guard:
             if (
                 self._command_state.get("firmware_version")
-                not in ("lin-telemetry-v0.6.16-build018.0-can", "lin-telemetry-v0.6.11-build015.0-canfull1")
+                not in ("lin-telemetry-v0.6.17-build019.0-can", "lin-telemetry-v0.6.16-build018.0-can", "lin-telemetry-v0.6.11-build015.0-canfull1")
             ):
                 raise HomeAssistantError("CAN full-travel injector firmware required")
             duration = guard.limit
