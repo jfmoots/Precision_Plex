@@ -12,6 +12,8 @@ class MotionEnd(str, Enum):
     NOT_SENT = "not_sent"
     CANCELED = "canceled"
     STOPPED = "stopped"
+    CAN_STOPPED = "can_stopped"
+    CAN_ENDPOINT = "can_endpoint"
     DURATION_COMPLETE = "duration_complete"
     MOTION_ENDED = "motion_ended"
 

@@ -1,8 +1,10 @@
-# Slide travel observation
+# Slide travel and learning
 
-Observe sofa, wardrobe and bedroom travel independently. Track cumulative drive time across pauses, estimate position through reversals, and compare LIN release with CAN stop. Only qualifying continuous runs from an inferred opposite endpoint train the direction-specific model. Estimates and recent history survive restart with reduced confidence.
+Full extension and retraction on the reference split installation now release on a matching CAN drive stop. HA also watches CAN during direct Bluetooth fallback. Jog, intermediate positions and awning behavior remain separate. Stops alone do not establish endpoints.
 
-Install through HACS and restart Home Assistant. Pair with the [v0.6.15 combined receiver](https://github.com/jfmoots/esphome_precision_plex_lin/releases/tag/v0.6.15) and update the [Precision Plex Workbench](https://github.com/jfmoots/esphome_precision_plex_lin/blob/v0.6.15/dashboards/lin_workbench.yaml) or the [Slides view](https://github.com/jfmoots/esphome_precision_plex_lin/blob/v0.6.15/dashboards/sofa-diagnostics-view.yaml). Existing covers, timers, padding and command injection are unchanged. Without CAN telemetry the new sensors wait for data. Inferred positions are estimates.
+Install via HACS, restart HA and update both ESPs to [v0.6.16](https://github.com/jfmoots/esphome_precision_plex_lin/releases/tag/v0.6.16) before operating. Review the [setup and safeguards](https://github.com/jfmoots/esphome_precision_plex_lin/blob/v0.6.16/docs/can-full.md). Full requests can exceed configured travel times. Supervise movement and keep the factory controls available.
+
+[Full Workbench](https://github.com/jfmoots/esphome_precision_plex_lin/blob/v0.6.16/dashboards/lin_workbench.yaml) · [Slides view](https://github.com/jfmoots/esphome_precision_plex_lin/blob/v0.6.16/dashboards/sofa-diagnostics-view.yaml)
 
 The observer uses sensor.precision_plex_lin_receiver_{slide}_can_travel, cover.basement_precision_plex_{slide}_slide and binary_sensor.basement_precision_plex_{slide}_slide_in or _out. Use bed for bedroom in the binary sensor IDs. Match those entity IDs in HA. Reference times in seconds are sofa 30/28, wardrobe 18/17 and bedroom 26.36/22.54 for extension/retraction. These fixed seeds come from the reference coach.
 

@@ -35,6 +35,7 @@ from .const import (
 )
 from .lin_transport import LIN_CONTROL_KEYS, SNAPSHOT_MAX_AGE_SECONDS, PrecisionPlexLinTelemetry
 from .motion import MotionEnd, MotionResult
+from .can_full import DriveGuard
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1243,6 +1244,7 @@ class PrecisionPlexStateCoordinator:
         lin_direction: str | None = None,
         lin_motion_key: str = "awning",
         feedback_key: str | None = None,
+        can_full: bool = False,
     ) -> MotionResult:
         """Select a transport and report how the hold ended."""
         if self._stopped:
@@ -1252,15 +1254,56 @@ class PrecisionPlexStateCoordinator:
             async with self._lin_motion_lock:
                 if stop_event.is_set():
                     return MotionResult(MotionEnd.CANCELED)
+                guard = (
+                    DriveGuard(self.hass, lin_motion_key, lin_direction == "out")
+                    if can_full
+                    else None
+                )
                 service = self.lin.motion_action(lin_motion_key)
                 if service is not None:
                     end = await self.lin.async_motion_hold(
-                        lin_motion_key, service, lin_direction == "out", stop_event, max_duration_seconds
+                        lin_motion_key,
+                        service,
+                        lin_direction == "out",
+                        stop_event,
+                        max_duration_seconds,
+                        **({"guard": guard} if guard else {}),
                     )
+                    if guard and end is not MotionEnd.NOT_SENT:
+                        if (
+                            end is MotionEnd.CAN_STOPPED
+                            and guard.stopped
+                            and await guard.inferred(stop_event)
+                        ):
+                            return MotionResult(MotionEnd.CAN_ENDPOINT, "lin")
+                        return MotionResult(MotionEnd.STOPPED, "lin")
                     if end is not MotionEnd.NOT_SENT:
                         return MotionResult(end, "lin")
                 if stop_event.is_set():
                     return MotionResult(MotionEnd.CANCELED)
+                if can_full:
+                    # Fallback only before LIN dispatch or on explicit NOT_SENT.
+                    guard = DriveGuard(
+                        self.hass, lin_motion_key, lin_direction == "out"
+                    )
+                    self._begin_command_stream("hold_stream")
+                    try:
+                        result = await self._async_write_hold_stream_locked(
+                            release_payload,
+                            hold_payload,
+                            stop_event,
+                            interval_seconds,
+                            guard.limit,
+                            feedback_key,
+                            guard=guard,
+                        )
+                    finally:
+                        self._end_command_stream("hold_stream")
+                    if result.end is MotionEnd.CAN_STOPPED and await guard.inferred(
+                        stop_event
+                    ):
+                        return MotionResult(MotionEnd.CAN_ENDPOINT, "bluetooth")
+                    return result
                 return await self.async_write_hold_stream(
                     release_payload,
                     hold_payload,
@@ -1291,6 +1334,7 @@ class PrecisionPlexStateCoordinator:
         interval_seconds: float = 0.30,
         max_duration_seconds: float = 30.0,
         feedback_key: str | None = None,
+        guard: DriveGuard | None = None,
     ) -> MotionResult:
         """Send a hold stream while BLE ownership has already been marked."""
         async with self._ble_command_session(feedback_key) as command_only:
@@ -1303,7 +1347,8 @@ class PrecisionPlexStateCoordinator:
                 nonlocal hold_attempted
                 for attempt in range(2):
                     if until is not None and (
-                        stop_event.is_set() or asyncio.get_running_loop().time() >= until
+                        stop_event.is_set()
+                        or asyncio.get_running_loop().time() >= until
                     ):
                         return False
                     try:
@@ -1311,14 +1356,24 @@ class PrecisionPlexStateCoordinator:
                             command_only=command_only
                         )
                         if until is not None and (
-                            stop_event.is_set() or asyncio.get_running_loop().time() >= until
+                            stop_event.is_set()
+                            or asyncio.get_running_loop().time() >= until
                         ):
                             return False
                         if until is not None:
+                            if guard:
+                                if not hold_attempted:
+                                    guard.arm()
+                                elif guard.poll() == "can_end":
+                                    return False
                             hold_attempted = True
                         await asyncio.wait_for(
-                            client.write_gatt_char(control_char, payload, response=True),
-                            timeout=GATT_TIMEOUT,
+                            client.write_gatt_char(
+                                control_char, payload, response=True
+                            ),
+                            timeout=0.8
+                            if guard and until is not None
+                            else GATT_TIMEOUT,
                         )
                         return True
                     except BLE_EXCEPTIONS as err:
@@ -1333,7 +1388,11 @@ class PrecisionPlexStateCoordinator:
                             await self._finish_ble_command()
                         else:
                             await self._async_disconnect()
-                        if attempt or self._stopped:
+                        if (
+                            attempt
+                            or self._stopped
+                            or (guard and until is not None and hold_attempted)
+                        ):
                             raise
                         await asyncio.sleep(0.20)
                 return False
@@ -1345,7 +1404,9 @@ class PrecisionPlexStateCoordinator:
                         return True
                 except Exception as err:
                     self.last_hold_stream_error = repr(err)
-                    _LOGGER.warning("Precision Plex hold stream release failed: %r", err)
+                    _LOGGER.warning(
+                        "Precision Plex hold stream release failed: %r", err
+                    )
                 return False
 
             try:
@@ -1353,28 +1414,56 @@ class PrecisionPlexStateCoordinator:
 
                 end_time = asyncio.get_running_loop().time() + max_duration_seconds
 
-                while not stop_event.is_set() and asyncio.get_running_loop().time() < end_time:
+                while (
+                    not stop_event.is_set()
+                    and asyncio.get_running_loop().time() < end_time
+                ):
                     if not await _write(hold_payload, until=end_time):
                         break
 
-                    try:
-                        await asyncio.wait_for(stop_event.wait(), timeout=interval_seconds)
-                    except asyncio.TimeoutError:
-                        pass
+                    next_hold = asyncio.get_running_loop().time() + interval_seconds
+                    while not stop_event.is_set():
+                        if guard and guard.poll() == "can_end":
+                            break
+                        left = next_hold - asyncio.get_running_loop().time()
+                        if left <= 0:
+                            break
+                        try:
+                            await asyncio.wait_for(
+                                stop_event.wait(),
+                                timeout=min(0.05, left) if guard else left,
+                            )
+                        except asyncio.TimeoutError:
+                            pass
+                    if guard and guard.stopped:
+                        break
 
             except Exception as err:
                 self.hold_stream_interruption_count += 1
                 self.last_hold_stream_error = repr(err)
-                raise HomeAssistantError("Precision Plex Bluetooth hold stream failed") from err
+                raise HomeAssistantError(
+                    "Precision Plex Bluetooth hold stream failed"
+                ) from err
             finally:
                 released = await _best_effort_release()
 
             if not released:
                 self.hold_stream_interruption_count += 1
-                raise HomeAssistantError("Precision Plex Bluetooth release write failed")
+                raise HomeAssistantError(
+                    "Precision Plex Bluetooth release write failed"
+                )
             if not hold_attempted:
                 return MotionResult(MotionEnd.CANCELED, "bluetooth")
-            end = MotionEnd.STOPPED if stop_event.is_set() else MotionEnd.DURATION_COMPLETE
+            if guard:
+                if guard.stopped:
+                    return MotionResult(MotionEnd.CAN_STOPPED, "bluetooth")
+                if not stop_event.is_set():
+                    raise HomeAssistantError("Bluetooth CAN watchdog")
+            end = (
+                MotionEnd.STOPPED
+                if stop_event.is_set()
+                else MotionEnd.DURATION_COMPLETE
+            )
             return MotionResult(end, "bluetooth")
 
     async def _async_get_control_char(self, *, command_only: bool = False):

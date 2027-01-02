@@ -18,6 +18,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_call_later
 
 from .motion import MotionEnd
+from .can_full import DriveGuard
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -588,12 +589,32 @@ class PrecisionPlexLinTelemetry:
         service = f"{slugify(bridge_id)}_precision_plex_{action}"
         return service if self.hass.services.has_service("esphome", service) else None
 
+    @property
+    def can_full_installation(self):
+        return (
+            self._injector_id == "esphome-web-055454"
+            and self._selected_bridge_id == "pmm-lin-rx"
+        )
+
     async def async_motion_hold(
-        self, key: str, service: str, extend: bool, stop_event: asyncio.Event, duration: float
+        self,
+        key: str,
+        service: str,
+        extend: bool,
+        stop_event: asyncio.Event,
+        duration: float,
+        guard: DriveGuard | None = None,
     ) -> MotionEnd:
         """Return the bridge-confirmed completion, or raise on uncertain results."""
         request_id = uuid4().hex
         bridge_id = self.bridge_id
+        if guard:
+            if (
+                self._command_state.get("firmware_version")
+                not in ("lin-telemetry-v0.6.16-build018.0-can", "lin-telemetry-v0.6.11-build015.0-canfull1")
+            ):
+                raise HomeAssistantError("CAN full-travel injector firmware required")
+            duration = guard.limit
         max_ms = max(1, min(90000, round(duration * 1000)))
 
         def status() -> str | None:
@@ -628,37 +649,59 @@ class PrecisionPlexLinTelemetry:
         finish_by = started + max_ms / 1000 + 1.5
         terminal = set(MotionEnd)
         running = {None, "armed", "moving"}
+        released = False
+        if guard:
+            guard.arm()
+        last_wait = started
         try:
-            await send("start")
+            await send("can_start" if guard else "start")
             while loop.time() < finish_by:
                 current = status()
                 if current in terminal:
                     if current == "motion_ended" and not stop_event.is_set():
-                        raise HomeAssistantError(f"LIN {key} motion ended before the requested stop")
+                        raise HomeAssistantError(
+                            f"LIN {key} motion ended before the requested stop"
+                        )
                     return MotionEnd(current)
                 if current not in running:
                     raise HomeAssistantError(f"LIN {key} reported {current}")
                 if stop_event.is_set():
                     break
                 if loop.time() - started > 1.2 and current is None:
-                    raise HomeAssistantError(f"LIN {key} did not acknowledge the motion request")
+                    raise HomeAssistantError(
+                        f"LIN {key} did not acknowledge the motion request"
+                    )
                 # The bridge lease starts when it receives start. Its status
                 # event can take longer to arrive, so renew the same request
                 # while waiting for acknowledgement as well. The bridge only
                 # renews an already active request with this ID.
                 if self._injector_id and self.motion_action(key) != service:
                     raise HomeAssistantError("Lost LIN feedback during motion")
-                await send("renew")
+                op = guard.poll() if guard else "renew"
+                if op == "can_wait":
+                    if loop.time() - last_wait < 0.2:
+                        op = None
+                    else:
+                        last_wait = loop.time()
+                if op:
+                    await send(op)
+                    if op == "can_end":
+                        released = True
+                        break
                 try:
-                    await asyncio.wait_for(stop_event.wait(), timeout=0.2)
+                    await asyncio.wait_for(
+                        stop_event.wait(), timeout=0.05 if guard else 0.2
+                    )
                 except asyncio.TimeoutError:
                     pass
         finally:
-            if status() in running:
+            if not released and status() in running:
                 try:
                     await send("stop")
                 except (HomeAssistantError, asyncio.TimeoutError):
-                    _LOGGER.warning("LIN %s stop dispatch failed; bridge lease will expire", key)
+                    _LOGGER.warning(
+                        "LIN %s stop dispatch failed; bridge lease will expire", key
+                    )
 
         confirm_by = loop.time() + 1.0
         while loop.time() < confirm_by:

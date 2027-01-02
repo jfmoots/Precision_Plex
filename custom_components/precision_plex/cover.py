@@ -423,6 +423,9 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
                 self._plex_description.out_state_key
             ),
             "command_mode": "press_and_hold_stream",
+            "full_travel_mode": "can_drive" if self._can_full_enabled() else "timed_or_awning",
+            "can_full_pending":getattr(self,"_can_pending",False),
+            "last_full_travel":getattr(self,"_last_full_travel",None),
             "active_ha_direction": self._active_direction,
             "tracked_motion_direction": self._motion_direction,
             "estimated_position": round(self._estimated_position, 1),
@@ -1067,7 +1070,12 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
         completed = False
         try:
             lin_motion_key = self._lin_motion_key()
+            can_full = self._can_full_enabled() and target_endpoint in (0, 100)
+            self._can_pending = can_full
+            if can_full:
+                self._last_full_travel = "Pending"
             result = await self.coordinator.async_write_hold_stream(
+                **({"can_full": True} if can_full else {}),
                 release_payload=release_payload,
                 hold_payload=hold_payload,
                 stop_event=stop_event,
@@ -1076,12 +1084,21 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
                 lin_direction=direction if lin_motion_key else None,
                 lin_motion_key=lin_motion_key or "awning",
                 feedback_key=(
-                    self._plex_description.out_state_key if direction == "out"
+                    self._plex_description.out_state_key
+                    if direction == "out"
                     else self._plex_description.in_state_key
                 ),
             )
-            completed = result.end is MotionEnd.DURATION_COMPLETE and not stop_event.is_set()
+            if can_full:
+                self._last_full_travel = f"{result.transport} · {result.end.value}"
+            completed = (
+                result.end
+                is (MotionEnd.CAN_ENDPOINT if can_full else MotionEnd.DURATION_COMPLETE)
+                and not stop_event.is_set()
+            )
         except Exception as err:
+            if getattr(self, "_can_pending", False):
+                self._last_full_travel = "Interrupted or refused"
             # Keep transport failures from leaking out of the background task.
             _LOGGER.warning(
                 "Precision Plex %s hold task failed: %r",
@@ -1090,6 +1107,14 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
             )
         finally:
             self._update_estimated_position()
+            if getattr(self, "_can_pending", False):
+                self._can_pending = False
+                if completed:
+                    self._position_source = "can_inferred"
+                elif direction == "out":
+                    self._estimated_position = min(self._estimated_position, 99)
+                else:
+                    self._estimated_position = max(self._estimated_position, 1)
             # Acknowledgement and release latency must not inflate timed targets.
             if completed and target_endpoint is not None:
                 self._estimated_position = target_endpoint
@@ -1265,15 +1290,25 @@ class PrecisionPlexTimedCover(CoverEntity, RestoreEntity):
 
         self._position_source = "time"
         if self._motion_direction == "out":
-            self._estimated_position += (
-                elapsed / self._out_full_seconds()
-            ) * 100.0
+            self._estimated_position += (elapsed / self._out_full_seconds()) * 100.0
         elif self._motion_direction == "in":
-            self._estimated_position -= (
-                elapsed / self._in_full_seconds()
-            ) * 100.0
+            self._estimated_position -= (elapsed / self._in_full_seconds()) * 100.0
 
         self._clamp_position()
+        if getattr(self, "_can_pending", False):
+            if self._motion_direction == "out":
+                self._estimated_position = min(99, self._estimated_position)
+            else:
+                self._estimated_position = max(1, self._estimated_position)
+
+    def _can_full_enabled(self):
+        return (
+            self._lin_motion_key() in ("sofa_slide", "bedroom_slide", "wardrobe_slide")
+            and getattr(
+                getattr(self.coordinator, "lin", None), "can_full_installation", False
+            )
+            is True
+        )
 
     def _lin_motion_key(self) -> str | None:
         """Return the bridge motion key for a LIN-capable cover."""
